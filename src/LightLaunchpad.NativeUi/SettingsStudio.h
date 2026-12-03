@@ -65,6 +65,8 @@ struct SettingsCallbacks
     std::function<void()> resetDefaults;
     std::function<llp::stats::Snapshot()> readInputStats;
     std::function<void(size_t index, bool enabled)> toggleHotword;
+    std::function<bool(const llp::hotwords::HotwordEntry& entry)> addHotword;
+    std::function<bool(size_t index)> removeHotword;
     std::function<void()> openHotwordsFile;
     std::function<void()> reloadHotwords;
     std::function<void()> resetHotwords;

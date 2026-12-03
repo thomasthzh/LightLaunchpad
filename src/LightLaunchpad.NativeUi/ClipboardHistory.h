@@ -24,6 +24,7 @@ struct ClipItem
     ClipKind kind = ClipKind::Text;
     std::wstring text;          // text content, URL, color hex, or file summary
     std::wstring preview;       // single/two-line clean preview
+    std::wstring ocrText;       // offline Windows.Media.Ocr recognized text for Image items
     std::wstring imagePath;     // compressed PNG path for ClipKind::Image
     std::vector<std::wstring> filePaths; // for ClipKind::Files
     std::wstring sourceApp;     // e.g. L"Chrome", L"Code", L"Feishu"
@@ -67,6 +68,7 @@ public:
 
     bool TogglePin(const std::wstring& id);
     bool RemoveItem(const std::wstring& id);
+    bool UpdateOcrText(const std::wstring& id, const std::wstring& ocrText);
     void ClearAll(bool keepPinned = true);
 
     std::vector<ClipItem> Query(const std::wstring& search, FilterTab tab) const;
@@ -91,6 +93,7 @@ private:
 
 ClipKind ClassifyText(const std::wstring& text, std::uint32_t& outRgba);
 std::wstring QueryForegroundProcessName();
+std::wstring RunOfflineWindowsOcr(const std::wstring& imagePath);
 std::string ClipKindToString(ClipKind kind);
 ClipKind ClipKindFromString(const std::string& s);
 

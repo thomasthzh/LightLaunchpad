@@ -1,4 +1,5 @@
 #include "ClipboardOverlay.h"
+#include "QuickTools.h"
 
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -95,7 +96,7 @@ void SendCtrlV()
     SendInput(4, inputs, sizeof(INPUT));
 }
 
-enum class HitType { None, Tab, Row, PinBtn, DelBtn };
+enum class HitType { None, Tab, Row, PinBtn, DelBtn, QueueBtn, OcrBtn, FloatPinBtn };
 struct HitZone
 {
     HitType type = HitType::None;
@@ -134,6 +135,7 @@ struct OverlayState
     int hoveredRow = -1;
     float scrollY = 0.0f;
     std::vector<HitZone> hitZones;
+    std::vector<std::wstring> pasteQueue;
 };
 
 OverlayState* g_state = nullptr;
@@ -580,7 +582,7 @@ void PaintOverlay(OverlayState* s)
             }
 
             // Title preview
-            const float textRight = rr.right - 74.0f;
+            const float textRight = rr.right - (item.kind == llp::clipboard::ClipKind::Image ? 178.0f : 104.0f);
             s->brush->SetColor(txtPrimary);
             s->rt->DrawTextW(item.preview.c_str(), static_cast<UINT32>(item.preview.size()), s->fmtTitle,
                 D2D1::RectF(textLeft, ry + 10.0f, textRight, ry + 36.0f), s->brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -593,6 +595,37 @@ void PaintOverlay(OverlayState* s)
             s->brush->SetColor(item.pinned ? Rgba(251, 191, 36) : txtSec);
             s->rt->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), s->fmtMeta,
                 D2D1::RectF(textLeft, ry + 36.0f, textRight, ry + 58.0f), s->brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+            // Sequential Paste Queue badge & OCR pill (for Images) + Pin & Delete
+            int queuePos = -1;
+            for (size_t qi = 0; qi < s->pasteQueue.size(); ++qi)
+            {
+                if (s->pasteQueue[qi] == item.id) { queuePos = static_cast<int>(qi) + 1; break; }
+            }
+            const D2D1_RECT_F qR = D2D1::RectF(rr.right - 96.0f, ry + 20.0f, rr.right - 70.0f, ry + 48.0f);
+            s->brush->SetColor(queuePos > 0 ? Rgba(16, 185, 129, 0.30f) : Rgba(255, 255, 255, dark ? 0.05f : 0.0f));
+            s->rt->FillRoundedRectangle(D2D1::RoundedRect(qR, 6.0f, 6.0f), s->brush);
+            s->brush->SetColor(queuePos > 0 ? Rgba(52, 211, 153) : txtSec);
+            const std::wstring qLbl = queuePos > 0 ? (L"#" + std::to_wstring(queuePos)) : (i < 9 ? std::to_wstring(i + 1) : L"+");
+            s->rt->DrawTextW(qLbl.c_str(), static_cast<UINT32>(qLbl.size()), s->fmtBadge, qR, s->brush);
+
+            if (item.kind == llp::clipboard::ClipKind::Image)
+            {
+                const D2D1_RECT_F floatR = D2D1::RectF(rr.right - 172.0f, ry + 20.0f, rr.right - 138.0f, ry + 48.0f);
+                s->brush->SetColor(Rgba(139, 92, 246, 0.24f));
+                s->rt->FillRoundedRectangle(D2D1::RoundedRect(floatR, 6.0f, 6.0f), s->brush);
+                s->brush->SetColor(Rgba(196, 181, 253));
+                const wchar_t* pinLbl = zh ? L"贴图" : L"PIN";
+                s->rt->DrawTextW(pinLbl, static_cast<UINT32>(wcslen(pinLbl)), s->fmtBadge, floatR, s->brush);
+                s->hitZones.push_back({HitType::FloatPinBtn, static_cast<int>(i), floatR});
+
+                const D2D1_RECT_F ocrR = D2D1::RectF(rr.right - 134.0f, ry + 20.0f, rr.right - 100.0f, ry + 48.0f);
+                s->brush->SetColor(item.ocrText.empty() ? Rgba(56, 189, 248, 0.22f) : Rgba(16, 185, 129, 0.24f));
+                s->rt->FillRoundedRectangle(D2D1::RoundedRect(ocrR, 6.0f, 6.0f), s->brush);
+                s->brush->SetColor(item.ocrText.empty() ? Rgba(125, 211, 252) : Rgba(52, 211, 153));
+                s->rt->DrawTextW(L"OCR", 3, s->fmtBadge, ocrR, s->brush);
+                s->hitZones.push_back({HitType::OcrBtn, static_cast<int>(i), ocrR});
+            }
 
             // Pin & Delete inline action pills
             const D2D1_RECT_F pinR = D2D1::RectF(rr.right - 66.0f, ry + 20.0f, rr.right - 40.0f, ry + 48.0f);
@@ -608,6 +641,7 @@ void PaintOverlay(OverlayState* s)
             s->rt->DrawTextW(L"×", 1, s->fmtTab, delR, s->brush);
 
             s->hitZones.push_back({HitType::Row, static_cast<int>(i), rr});
+            s->hitZones.push_back({HitType::QueueBtn, static_cast<int>(i), qR});
             s->hitZones.push_back({HitType::PinBtn, static_cast<int>(i), pinR});
             s->hitZones.push_back({HitType::DelBtn, static_cast<int>(i), delR});
         }
@@ -618,8 +652,8 @@ void PaintOverlay(OverlayState* s)
     s->brush->SetColor(border);
     s->rt->DrawLine(D2D1::Point2F(16.0f, listBot + 2.0f), D2D1::Point2F(sz.width - 16.0f, listBot + 2.0f), s->brush, 1.0f);
     const std::wstring footer = zh
-        ? L"Enter 粘贴  ·  Shift+Enter 去格式纯文本  ·  Ctrl+P 置顶  ·  Del 删除  ·  Esc 关闭"
-        : L"Enter Paste  ·  Shift+Enter Plain Text  ·  Ctrl+P Pin  ·  Del Delete  ·  Esc Close";
+        ? L"Enter 粘贴 · Shift+Enter 纯文本 · F3 屏幕贴图 · Alt+1~9 秒贴 · Ctrl+P 置顶"
+        : L"Enter Paste · Shift+Enter Plain · F3 Pin Image · Alt+1-9 Quick · Ctrl+P Pin";
     s->brush->SetColor(txtSec);
     s->rt->DrawTextW(footer.c_str(), static_cast<UINT32>(footer.size()), s->fmtFooter,
         D2D1::RectF(12.0f, listBot + 4.0f, sz.width - 12.0f, sz.height - 4.0f), s->brush);
@@ -753,6 +787,46 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (it->type == HitType::QueueBtn && it->index >= 0 && it->index < static_cast<int>(s->visibleItems.size()))
+            {
+                const std::wstring id = s->visibleItems[static_cast<size_t>(it->index)].id;
+                auto found = std::find(s->pasteQueue.begin(), s->pasteQueue.end(), id);
+                if (found != s->pasteQueue.end()) s->pasteQueue.erase(found);
+                else s->pasteQueue.push_back(id);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (it->type == HitType::FloatPinBtn && it->index >= 0 && it->index < static_cast<int>(s->visibleItems.size()))
+            {
+                const auto item = s->visibleItems[static_cast<size_t>(it->index)];
+                if (item.kind == llp::clipboard::ClipKind::Image && !item.imagePath.empty())
+                {
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    HideClipboardOverlay();
+                    llp::quicktools::PinImageFileToScreen(item.imagePath, pt);
+                }
+                return 0;
+            }
+            if (it->type == HitType::OcrBtn && it->index >= 0 && it->index < static_cast<int>(s->visibleItems.size()))
+            {
+                const auto item = s->visibleItems[static_cast<size_t>(it->index)];
+                if (item.kind == llp::clipboard::ClipKind::Image && !item.imagePath.empty())
+                {
+                    const std::wstring ocr = llp::clipboard::RunOfflineWindowsOcr(item.imagePath);
+                    if (!ocr.empty() && s->callbacks.getStore)
+                    {
+                        if (auto* store = s->callbacks.getStore())
+                        {
+                            store->UpdateOcrText(item.id, ocr);
+                            if (s->callbacks.onStoreMutated) s->callbacks.onStoreMutated();
+                            RefreshQuery(s);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
+                    }
+                }
+                return 0;
+            }
             if (it->type == HitType::PinBtn && it->index >= 0 && it->index < static_cast<int>(s->visibleItems.size()))
             {
                 if (auto* store = s->callbacks.getStore ? s->callbacks.getStore() : nullptr)
@@ -812,9 +886,46 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        if (wParam == VK_RETURN && s->selectedIndex >= 0)
+        if (wParam == VK_RETURN)
         {
-            ExecutePaste(s, s->selectedIndex, shift);
+            if (ctrl && !s->pasteQueue.empty())
+            {
+                const std::wstring nextId = s->pasteQueue.front();
+                s->pasteQueue.erase(s->pasteQueue.begin());
+                for (size_t i = 0; i < s->visibleItems.size(); ++i)
+                {
+                    if (s->visibleItems[i].id == nextId)
+                    {
+                        ExecutePaste(s, static_cast<int>(i), shift);
+                        return 0;
+                    }
+                }
+            }
+            if (s->selectedIndex >= 0)
+            {
+                ExecutePaste(s, s->selectedIndex, shift);
+                return 0;
+            }
+        }
+        if ((GetKeyState(VK_MENU) & 0x8000) != 0 && wParam >= '1' && wParam <= '9')
+        {
+            const int idx = static_cast<int>(wParam - '1');
+            if (idx >= 0 && idx < static_cast<int>(s->visibleItems.size()))
+            {
+                ExecutePaste(s, idx, shift);
+                return 0;
+            }
+        }
+        if (wParam == VK_F3 && s->selectedIndex >= 0 && s->selectedIndex < static_cast<int>(s->visibleItems.size()))
+        {
+            const auto item = s->visibleItems[static_cast<size_t>(s->selectedIndex)];
+            if (item.kind == llp::clipboard::ClipKind::Image && !item.imagePath.empty())
+            {
+                POINT pt{};
+                GetCursorPos(&pt);
+                HideClipboardOverlay();
+                llp::quicktools::PinImageFileToScreen(item.imagePath, pt);
+            }
             return 0;
         }
         if (wParam == VK_TAB)

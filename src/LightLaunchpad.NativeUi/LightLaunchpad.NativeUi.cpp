@@ -25,6 +25,7 @@
 #include "ClipboardHistory.h"
 #include "ClipboardOverlay.h"
 #include "Hotwords.h"
+#include "QuickTools.h"
 #include "SettingsStudio.h"
 #include "InteractionState.h"
 #include "MaterialRenderer.h"
@@ -99,7 +100,12 @@ constexpr int TrayExitCommand = 1003;
 constexpr int TraySettingsCommand = 1004;
 constexpr int TrayInputStatsCommand = 1007;
 constexpr int TrayClipboardCommand = 1008;
+constexpr int TrayKeepAwakeCommand = 1009;
+constexpr int TrayColorPickerCommand = 1010;
+constexpr int TrayClosePinsCommand = 1011;
+constexpr int TrayAutoClickerCommand = 1012;
 constexpr int ClipboardHotkeyId = 2002;
+constexpr int AutoClickerHotkeyId = 2003;
 constexpr UINT_PTR InputStatsSaveTimerId = 109;
 constexpr UINT_PTR SettingsStatsRefreshTimerId = 110;
 constexpr int TrayOpenFolderCommand = 1005;
@@ -394,6 +400,7 @@ struct SpotlightBackdropCapture
 
 HINSTANCE g_instance = nullptr;
 HWND g_hwnd = nullptr;
+HWND g_lastExternalForegroundHwnd = nullptr;
 HWND g_settingsHwnd = nullptr;
 bool g_settingsUpdating = false;
 struct SettingsUpdateGuard
@@ -2733,6 +2740,7 @@ void RebuildSearchIndex()
 llp::stats::InputStatsStore g_inputStats;
 llp::hotwords::HotwordStore g_hotwords;
 std::vector<llp::hotwords::MatchResult> g_activeHotwordMatches;
+std::vector<llp::hotwords::WindowEntry> g_activeWindowMatches;
 HBRUSH g_settingsBgBrush = nullptr;
 HBRUSH g_settingsCardBrush = nullptr;
 bool g_settingsThemeDark = false;
@@ -2804,7 +2812,26 @@ void RebuildFiltered()
     g_filterScores.assign(g_items.size(), 0);
     const std::wstring query = SearchCommittedText();
     g_activeHotwordMatches.clear();
-    const bool explicitHotwordPrefix = IsSpotlightMode() && !query.empty() && (query[0] == L'>' || query[0] == L':' || query[0] == L'：');
+    g_activeWindowMatches.clear();
+    const bool windowSwitchMode = IsSpotlightMode() && query.size() >= 2 && (query[0] == L'w' || query[0] == L'W') && query[1] == L' ';
+    if (windowSwitchMode)
+    {
+        g_activeWindowMatches = llp::hotwords::EnumerateSwitchableWindows(query.substr(2), g_hwnd);
+        for (size_t wi = 0; wi < g_activeWindowMatches.size(); ++wi)
+        {
+            const auto& win = g_activeWindowMatches[wi];
+            LaunchItem wItem;
+            wItem.displayName = win.title;
+            wItem.subtitle = (IsChineseLanguage(g_settings.language) ? L"[窗口切换]  " : L"[Switch Window]  ") + win.processName;
+            wItem.stableId = L"window:" + std::to_wstring(wi);
+            wItem.isExternalFile = true;
+            const int newIndex = static_cast<int>(g_items.size());
+            g_items.push_back(std::move(wItem));
+            g_filterScores.push_back(50000 - static_cast<int>(wi));
+            g_filtered.push_back(newIndex);
+        }
+    }
+    const bool explicitHotwordPrefix = !windowSwitchMode && IsSpotlightMode() && !query.empty() && (query[0] == L'>' || query[0] == L':' || query[0] == L'：');
     if (IsSpotlightMode() && !query.empty())
     {
         g_activeHotwordMatches = g_hotwords.MatchQuery(query, g_settings.enableHotwordsNoPrefix);
@@ -2834,7 +2861,7 @@ void RebuildFiltered()
     {
         for (int itemIndex = 0; itemIndex < static_cast<int>(g_items.size()); ++itemIndex) g_filtered.push_back(itemIndex);
     }
-    else if (!explicitHotwordPrefix && (!IsSpotlightMode() || everythingParsed.mode != llp::everything::QueryMode::FilesOnly))
+    else if (!windowSwitchMode && !explicitHotwordPrefix && (!IsSpotlightMode() || everythingParsed.mode != llp::everything::QueryMode::FilesOnly))
     {
         llp::search::QueryOptions options;
         options.spotlight = IsSpotlightMode();
@@ -5731,6 +5758,12 @@ void ApplyMotionFrame(bool forcePaint)
 
 void ShowNativeUi()
 {
+    if (HWND fg = GetForegroundWindow())
+    {
+        DWORD fgPid = 0;
+        GetWindowThreadProcessId(fg, &fgPid);
+        if (fgPid != 0 && fgPid != GetCurrentProcessId()) g_lastExternalForegroundHwnd = fg;
+    }
     const double now = MotionNowMs();
     const bool measureOpen = g_spotlightFlowProbe.active && IsSpotlightMode();
     SpotlightOpenTiming timing;
@@ -5895,6 +5928,17 @@ void LaunchItemAtFilteredIndex(int filteredIndex)
 {
     if (filteredIndex < 0 || filteredIndex >= static_cast<int>(g_filtered.size())) return;
     auto& item = g_items[g_filtered[filteredIndex]];
+    if (item.stableId.rfind(L"window:", 0) == 0)
+    {
+        const size_t wi = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 7, nullptr, 10));
+        if (wi < g_activeWindowMatches.size())
+        {
+            HWND target = g_activeWindowMatches[wi].hwnd;
+            HideNativeUi();
+            llp::hotwords::ActivateWindow(target);
+        }
+        return;
+    }
     if (item.stableId.rfind(L"calc:", 0) == 0)
     {
         llp::hotwords::CopyTextToClipboard(g_hwnd, item.stableId.substr(5));
@@ -5911,7 +5955,7 @@ void LaunchItemAtFilteredIndex(int filteredIndex)
             std::wstring statusOut;
             bool openSettings = false;
             bool openStats = false;
-            llp::hotwords::ExecuteHotword(matchCopy, g_hwnd, statusOut, openSettings, openStats);
+            llp::hotwords::ExecuteHotword(matchCopy, g_hwnd, statusOut, openSettings, openStats, g_lastExternalForegroundHwnd);
             g_settingsStatus = statusOut;
             if (openStats)
             {
@@ -10536,7 +10580,7 @@ llp::settings_ui::SettingsViewModel BuildSettingsViewModel()
     vm.catalogItemCount = static_cast<int>(g_items.size());
     vm.dataDirectory = GetLightLaunchpadDataPath();
     vm.statusMessage = g_settingsStatus;
-    vm.versionLabel = L"V1.13";
+    vm.versionLabel = L"V1.14";
     return vm;
 }
 
@@ -10732,6 +10776,18 @@ llp::settings_ui::SettingsCallbacks BuildSettingsStudioCallbacks()
         g_hotwords.SetEntryEnabled(index, enabled);
         g_hotwords.SaveToFile(GetHotwordsPath());
         RebuildFiltered();
+    };
+    cb.addHotword = [](const llp::hotwords::HotwordEntry& entry) -> bool {
+        if (!g_hotwords.AddOrUpdateEntry(entry)) return false;
+        g_hotwords.SaveToFile(GetHotwordsPath());
+        RebuildFiltered();
+        return true;
+    };
+    cb.removeHotword = [](size_t index) -> bool {
+        if (!g_hotwords.RemoveEntry(index)) return false;
+        g_hotwords.SaveToFile(GetHotwordsPath());
+        RebuildFiltered();
+        return true;
     };
     cb.openHotwordsFile = []() {
         const auto p = GetHotwordsPath();
@@ -11013,6 +11069,21 @@ void ShowTrayMenu()
     AppendMenuW(menu, MF_STRING, TrayOpenFolderCommand, Text(L"Open folder", L"打开文件夹"));
     AppendMenuW(menu, MF_STRING, TrayRefreshCommand, Text(L"Refresh", L"刷新"));
     AppendMenuW(menu, MF_STRING, TrayClipboardCommand, Text(L"Clipboard History (Alt+V)", L"剪贴板历史 (Alt+V)"));
+    const auto awakeStatus = llp::quicktools::GetKeepAwakeStatus();
+    const std::wstring awakeLabel = awakeStatus.active
+        ? (std::wstring(Text(L"Keep Awake (", L"防休眠模式 (")) + awakeStatus.label + L")")
+        : Text(L"Keep Awake (Caffeine)", L"防休眠模式（咖啡因）");
+    AppendMenuW(menu, MF_STRING | (awakeStatus.active ? MF_CHECKED : MF_UNCHECKED), TrayKeepAwakeCommand, awakeLabel.c_str());
+    const auto clickerStatus = llp::quicktools::GetAutoClickerStatus();
+    const std::wstring clickerLabel = clickerStatus.active
+        ? (std::wstring(Text(L"Auto Clicker (", L"鼠标连点器 (")) + clickerStatus.label + L")\tCtrl+Alt+D")
+        : Text(L"Auto Clicker\tCtrl+Alt+D", L"鼠标连点器\tCtrl+Alt+D");
+    AppendMenuW(menu, MF_STRING | (clickerStatus.active ? MF_CHECKED : MF_UNCHECKED), TrayAutoClickerCommand, clickerLabel.c_str());
+    AppendMenuW(menu, MF_STRING, TrayColorPickerCommand, Text(L"Screen Color Picker (>color)", L"屏幕取色器 (>color)"));
+    if (llp::quicktools::GetPinnedImageCount() > 0)
+    {
+        AppendMenuW(menu, MF_STRING, TrayClosePinsCommand, Text(L"Close All Pinned Images", L"关闭全部屏幕贴图"));
+    }
     AppendMenuW(menu, MF_STRING, TrayInputStatsCommand, Text(L"Input Stats", L"键鼠统计"));
     AppendMenuW(menu, MF_STRING, TraySettingsCommand, Text(L"Settings\tCtrl+,", L"设置\tCtrl+,"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -11645,6 +11716,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             llp::clipboard_ui::ToggleClipboardOverlay(hwnd, BuildClipboardOverlayCallbacks());
             return 0;
         }
+        if (wParam == static_cast<WPARAM>(AutoClickerHotkeyId))
+        {
+            llp::quicktools::ToggleAutoClicker();
+            return 0;
+        }
         if (wParam == static_cast<WPARAM>(g_activeHotkeyId))
         {
             const ULONGLONG started = GetTickCount64();
@@ -11674,6 +11750,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             RequestSearchRepaint(hwnd, true);
         }
         if (LOWORD(wParam) == TrayClipboardCommand) { llp::clipboard_ui::ToggleClipboardOverlay(hwnd, BuildClipboardOverlayCallbacks()); }
+        if (LOWORD(wParam) == TrayKeepAwakeCommand) { llp::quicktools::ToggleKeepAwake(); }
+        if (LOWORD(wParam) == TrayAutoClickerCommand) { llp::quicktools::ToggleAutoClicker(); }
+        if (LOWORD(wParam) == TrayColorPickerCommand) { llp::quicktools::StartScreenColorPicker(hwnd); }
+        if (LOWORD(wParam) == TrayClosePinsCommand) { llp::quicktools::CloseAllPinnedImages(); }
         if (LOWORD(wParam) == TrayInputStatsCommand) { g_settings.lastSettingsPage = 5; ShowSettingsWindow(); }
         if (LOWORD(wParam) == TraySettingsCommand) ShowSettingsWindow();
         if (LOWORD(wParam) == TrayExitCommand) DestroyWindow(hwnd);
@@ -12507,10 +12587,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_launchpadFlowProbe.active) WriteFileUtf8(g_launchpadFlowProbe.outputPath, BuildLaunchpadFlowProbeJson());
         g_materialRenderer.Hide();
         g_materialRenderer.Shutdown();
+        llp::quicktools::ShutdownQuickTools();
         KillTimer(hwnd, InputStatsSaveTimerId);
         if (g_foregroundFocusHook) { UnhookWinEvent(g_foregroundFocusHook); g_foregroundFocusHook = nullptr; }
         RemoveClipboardFormatListener(hwnd);
         UnregisterHotKey(hwnd, ClipboardHotkeyId);
+        UnregisterHotKey(hwnd, AutoClickerHotkeyId);
         g_clipboardStore.SaveToFile(GetClipboardHistoryPath());
         g_inputStats.UnregisterRawInput();
         g_inputStats.SaveToFile(GetInputStatsPath(), true);
@@ -12806,18 +12888,26 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     const bool shellBrokerStarted = g_shellBroker.Start(g_hwnd, WmShellBrokerResult);
     AppendStartupLog(L"shell-broker", shellBrokerStarted, shellBrokerStarted ? L"dedicated STA queued" : L"thread creation failed");
     g_inputStats.LoadFromFile(GetInputStatsPath());
+    llp::hotwords::SetQuickToolExecutor(llp::quicktools::ExecuteBuiltinQuickTool);
     if (!g_hotwords.LoadFromFile(GetHotwordsPath())) g_hotwords.SaveToFile(GetHotwordsPath());
     g_clipboardStore.SetCacheDirectory(GetClipboardCachePath());
     g_clipboardStore.LoadFromFile(GetClipboardHistoryPath());
     AddClipboardFormatListener(g_hwnd);
     g_inputStats.SetEnabled(g_settings.enableInputStats);
     g_inputStats.SyncRawInputRegistration(g_hwnd);
-    g_inputStats.OnForegroundWindowChanged(GetForegroundWindow());
+    if (HWND initFg = GetForegroundWindow())
+    {
+        DWORD fgPid = 0;
+        GetWindowThreadProcessId(initFg, &fgPid);
+        if (fgPid != 0 && fgPid != GetCurrentProcessId()) g_lastExternalForegroundHwnd = initFg;
+        g_inputStats.OnForegroundWindowChanged(initFg);
+    }
     g_foregroundFocusHook = SetWinEventHook(
         EVENT_SYSTEM_FOREGROUND,
         EVENT_SYSTEM_FOREGROUND,
         nullptr,
         [](HWINEVENTHOOK, DWORD, HWND hwndFg, LONG, LONG, DWORD, DWORD) {
+            if (hwndFg) g_lastExternalForegroundHwnd = hwndFg;
             g_inputStats.OnForegroundWindowChanged(hwndFg);
         },
         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -12836,6 +12926,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     {
         RegisterCurrentHotkey();
         RegisterHotKey(g_hwnd, ClipboardHotkeyId, MOD_ALT | MOD_NOREPEAT, 'V');
+        RegisterHotKey(g_hwnd, AutoClickerHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'D');
         AppendStartupLog(L"hotkey-registered", g_hotkeyRegistered, g_settings.hotkey);
         AddTrayIcon();
     }

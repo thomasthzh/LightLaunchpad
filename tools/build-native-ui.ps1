@@ -144,8 +144,8 @@ $windres = $nativeToolchain.Windres
 
 New-Item -ItemType Directory -Force -Path $outputDirectoryFull | Out-Null
 $staleAssetsDirectory = Join-Path $outputDirectoryFull "Assets"
-if (Test-Path $staleAssetsDirectory) {
-    Remove-Item -LiteralPath $staleAssetsDirectory -Recurse -Force
+if (Test-Path -LiteralPath $staleAssetsDirectory) {
+    throw 'Build output contains an external Assets directory. Use a fresh output directory; existing files will not be deleted.'
 }
 New-Item -ItemType Directory -Force -Path $temporaryDirectory | Out-Null
 [System.IO.File]::WriteAllText($temporaryIdentityHeader, $identityHeader, [System.Text.UTF8Encoding]::new($false))
@@ -167,16 +167,28 @@ try {
     & $gpp `
         src\LightLaunchpad.NativeUi\LightLaunchpad.NativeUi.cpp `
         src\LightLaunchpad.NativeUi\AdaptiveEnvironment.cpp `
+        src\LightLaunchpad.NativeUi\BackdropBlur.cpp `
         src\LightLaunchpad.NativeUi\Catalog.cpp `
+        src\LightLaunchpad.NativeUi\ClipboardHistory.cpp `
+        src\LightLaunchpad.NativeUi\ClipboardOverlay.cpp `
+        src\LightLaunchpad.NativeUi\EverythingBridge.cpp `
+        src\LightLaunchpad.NativeUi\GlassOptics.cpp `
+        src\LightLaunchpad.NativeUi\HistoryPersistence.cpp `
+        src\LightLaunchpad.NativeUi\Hotwords.cpp `
+        src\LightLaunchpad.NativeUi\InputStats.cpp `
+        src\LightLaunchpad.NativeUi\InputStatsPanel.cpp `
         src\LightLaunchpad.NativeUi\InteractionState.cpp `
         src\LightLaunchpad.NativeUi\MaterialRenderer.cpp `
         src\LightLaunchpad.NativeUi\MotionTimeline.cpp `
         src\LightLaunchpad.NativeUi\OrganizationState.cpp `
         src\LightLaunchpad.NativeUi\Persistence.cpp `
+        src\LightLaunchpad.NativeUi\QuickTools.cpp `
         src\LightLaunchpad.NativeUi\SceneGeometry.cpp `
         src\LightLaunchpad.NativeUi\SearchAccessibility.cpp `
         src\LightLaunchpad.NativeUi\SearchIndex.cpp `
+        src\LightLaunchpad.NativeUi\SettingsStudio.cpp `
         src\LightLaunchpad.NativeUi\ShellBroker.cpp `
+        src\LightLaunchpad.NativeUi\SpotlightAlpha.cpp `
         src\LightLaunchpad.NativeUi\TextInput.cpp `
         $temporaryResourceObject `
         -I $temporaryDirectory `

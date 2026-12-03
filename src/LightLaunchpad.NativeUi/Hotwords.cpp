@@ -1,12 +1,14 @@
 #include "Hotwords.h"
 #include "Persistence.h"
 
+#include <objbase.h>
 #include <powrprof.h>
 #include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <cwctype>
 #include <iomanip>
 #include <sstream>
@@ -197,6 +199,20 @@ private:
             if (!ParseAddSub(out)) return false;
             return Match(L')');
         }
+        if (pos_ + 2 <= s_.size() && s_[pos_] == L'0' && (s_[pos_ + 1] == L'b' || s_[pos_ + 1] == L'B'))
+        {
+            pos_ += 2;
+            size_t start = pos_;
+            std::uint64_t val = 0;
+            while (pos_ < s_.size() && (s_[pos_] == L'0' || s_[pos_] == L'1'))
+            {
+                val = (val << 1) | static_cast<std::uint64_t>(s_[pos_++] - L'0');
+            }
+            if (pos_ == start) return false;
+            hasOperatorOrHex_ = true;
+            out = static_cast<double>(val);
+            return true;
+        }
         if (pos_ + 2 <= s_.size() && s_[pos_] == L'0' && (s_[pos_ + 1] == L'x' || s_[pos_ + 1] == L'X'))
         {
             pos_ += 2;
@@ -297,7 +313,36 @@ std::wstring GetLocalIpv4Address()
     return L"127.0.0.1";
 }
 
+QuickToolExecutor g_quickToolExecutor;
+
+const std::vector<HotwordEntry>& GetV2AddedBuiltinHotwords()
+{
+    static const std::vector<HotwordEntry> kAdded = {
+        {L"awake", L"防休眠咖啡因模式（可选分钟，如 awake 60 / off）", ActionKind::Builtin, L"keep_awake", true},
+        {L"color", L"液态玻璃屏幕取色器（复制 #HEX）", ActionKind::Builtin, L"color_picker", true},
+        {L"top", L"切换当前窗口置顶（Always on Top）", ActionKind::Builtin, L"win_topmost", true},
+        {L"left", L"当前窗口靠左半屏", ActionKind::Builtin, L"win_left", true},
+        {L"right", L"当前窗口靠右半屏", ActionKind::Builtin, L"win_right", true},
+        {L"center", L"当前窗口屏幕居中", ActionKind::Builtin, L"win_center", true},
+        {L"next", L"当前窗口移到下一块显示器", ActionKind::Builtin, L"win_next", true},
+        {L"alpha", L"调整当前窗口透明度（如 alpha 80）", ActionKind::Builtin, L"win_alpha", true},
+        {L"bright", L"调整外接显示器硬件亮度（0-100）", ActionKind::Builtin, L"monitor_bright", true},
+        {L"click", L"鼠标连点器开关（Ctrl+Alt+D，支持 click 50 / right / off）", ActionKind::Builtin, L"auto_clicker", true}
+    };
+    return kAdded;
+}
+
+bool BuiltinAcceptsArgument(const std::wstring& target)
+{
+    return target == L"keep_awake" || target == L"win_alpha" || target == L"monitor_bright" || target == L"auto_clicker";
+}
+
 } // namespace
+
+void SetQuickToolExecutor(QuickToolExecutor executor)
+{
+    g_quickToolExecutor = std::move(executor);
+}
 
 HotwordStore::HotwordStore()
 {
@@ -314,6 +359,16 @@ void HotwordStore::ResetToDefaults()
         {L"ip", L"复制本机 IPv4 地址", ActionKind::Builtin, L"copy_ip", true},
         {L"settings", L"打开 LightLaunchpad 设置", ActionKind::Builtin, L"open_settings", true},
         {L"stats", L"打开键鼠统计与热力图", ActionKind::Builtin, L"open_stats", true},
+        {L"awake", L"防休眠咖啡因模式（可选分钟，如 awake 60 / off）", ActionKind::Builtin, L"keep_awake", true},
+        {L"color", L"液态玻璃屏幕取色器（复制 #HEX）", ActionKind::Builtin, L"color_picker", true},
+        {L"top", L"切换当前窗口置顶（Always on Top）", ActionKind::Builtin, L"win_topmost", true},
+        {L"left", L"当前窗口靠左半屏", ActionKind::Builtin, L"win_left", true},
+        {L"right", L"当前窗口靠右半屏", ActionKind::Builtin, L"win_right", true},
+        {L"center", L"当前窗口屏幕居中", ActionKind::Builtin, L"win_center", true},
+        {L"next", L"当前窗口移到下一块显示器", ActionKind::Builtin, L"win_next", true},
+        {L"alpha", L"调整当前窗口透明度（如 alpha 80）", ActionKind::Builtin, L"win_alpha", true},
+        {L"bright", L"调整外接显示器硬件亮度（0-100）", ActionKind::Builtin, L"monitor_bright", true},
+        {L"click", L"鼠标连点器开关（Ctrl+Alt+D，支持 click 50 / right / off）", ActionKind::Builtin, L"auto_clicker", true},
         {L"g", L"Google 搜索", ActionKind::Url, L"https://www.google.com/search?q={q}", true},
         {L"gh", L"GitHub 搜索", ActionKind::Url, L"https://github.com/search?q={q}", true},
         {L"b", L"Bilibili 搜索", ActionKind::Url, L"https://search.bilibili.com/all?keyword={q}", true}
@@ -362,6 +417,18 @@ bool HotwordStore::LoadFromFile(const std::wstring& path)
             if (e.title.empty()) e.title = e.trigger;
             parsed.push_back(std::move(e));
         }
+        const int schemaVersion = doc.value("SchemaVersion", 1);
+        if (schemaVersion < 3)
+        {
+            for (const auto& def : GetV2AddedBuiltinHotwords())
+            {
+                const std::wstring defLower = ToLower(def.trigger);
+                const bool exists = std::any_of(parsed.begin(), parsed.end(), [&](const HotwordEntry& e) {
+                    return ToLower(e.trigger) == defLower;
+                });
+                if (!exists) parsed.push_back(def);
+            }
+        }
         entries_ = std::move(parsed);
         return true;
     }
@@ -385,7 +452,7 @@ bool HotwordStore::SaveToFile(const std::wstring& path) const
         });
     }
     Json doc = {
-        {"SchemaVersion", 1},
+        {"SchemaVersion", 3},
         {"Hotwords", arr}
     };
     std::wstring err;
@@ -457,7 +524,8 @@ std::vector<MatchResult> HotwordStore::MatchQuery(const std::wstring& rawQuery, 
         if (!e.enabled) continue;
         const std::wstring trigLower = ToLower(e.trigger);
         const std::wstring titleLower = ToLower(e.title);
-        const bool acceptsArg = e.target.find(L"{q}") != std::wstring::npos;
+        const bool acceptsArg = (e.target.find(L"{q}") != std::wstring::npos)
+            || (e.kind == ActionKind::Builtin && BuiltinAcceptsArgument(e.target));
 
         if (explicitPrefix)
         {
@@ -502,9 +570,220 @@ CalcResult EvaluateInlineCalculator(const std::wstring& rawQuery)
     CalcResult res;
     std::wstring expr = Trim(rawQuery);
     if (expr.empty()) return res;
-    if (expr[0] == L'=') expr = Trim(expr.substr(1));
+    const bool explicitEq = (expr[0] == L'=');
+    if (explicitEq) expr = Trim(expr.substr(1));
     if (expr.empty()) return res;
 
+    const std::wstring lower = ToLower(expr);
+
+    // 1. Timestamp / Now shortcut (=now, =ts)
+    if (explicitEq && (lower == L"now" || lower == L"ts" || lower == L"time"))
+    {
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        const auto epoch = static_cast<std::int64_t>(std::time(nullptr));
+        wchar_t buf[64]{};
+        std::swprintf(buf, 64, L"%04u-%02u-%02u %02u:%02u:%02u",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        res.valid = true;
+        res.expression = (lower == L"ts") ? L"Unix Timestamp" : L"Local Time";
+        res.copyValue = (lower == L"ts") ? std::to_wstring(epoch) : std::wstring(buf);
+        res.displayValue = (lower == L"ts") ? (std::to_wstring(epoch) + L"  (" + buf + L")") : (std::wstring(buf) + L"  (ts: " + std::to_wstring(epoch) + L")");
+        return res;
+    }
+
+    // 1b. Offline Developer Micro-Utilities (=uuid, =b64, =b64d, =url, =urld, =md5, =sha256, =json)
+    if (explicitEq)
+    {
+        if (lower == L"uuid" || lower == L"guid")
+        {
+            const std::wstring u = GenerateUuidV4();
+            res.valid = !u.empty();
+            res.expression = L"UUID v4";
+            res.copyValue = u;
+            res.displayValue = u;
+            return res;
+        }
+        if (lower == L"json")
+        {
+            const std::wstring clip = ReadTextFromClipboard(nullptr);
+            std::wstring pretty;
+            int lines = 0;
+            if (!clip.empty() && FormatJsonPretty(clip, pretty, lines))
+            {
+                res.valid = true;
+                res.expression = L"JSON 格式化（剪贴板）";
+                res.copyValue = pretty;
+                res.displayValue = L"已格式化 · " + std::to_wstring(lines) + L" 行 / " + std::to_wstring(pretty.size()) + L" 字符（回车复制）";
+                return res;
+            }
+            res.valid = true;
+            res.expression = L"JSON 格式化（剪贴板）";
+            res.copyValue = clip;
+            res.displayValue = clip.empty() ? L"剪贴板为空" : L"剪贴板内容不是有效 JSON";
+            return res;
+        }
+        const size_t sp = expr.find(L' ');
+        if (sp != std::wstring::npos)
+        {
+            const std::wstring cmd = ToLower(expr.substr(0, sp));
+            const std::wstring arg = expr.substr(sp + 1);
+            if (!arg.empty())
+            {
+                if (cmd == L"b64" || cmd == L"base64")
+                {
+                    const std::wstring enc = Base64EncodeUtf8(arg);
+                    res.valid = true;
+                    res.expression = L"Base64 编码";
+                    res.copyValue = enc;
+                    res.displayValue = enc;
+                    return res;
+                }
+                if (cmd == L"b64d" || cmd == L"base64d")
+                {
+                    std::wstring dec;
+                    if (Base64DecodeUtf8(Trim(arg), dec))
+                    {
+                        res.valid = true;
+                        res.expression = L"Base64 解码";
+                        res.copyValue = dec;
+                        res.displayValue = dec;
+                        return res;
+                    }
+                }
+                if (cmd == L"url")
+                {
+                    const std::wstring enc = UrlEncodeUtf8(arg);
+                    res.valid = true;
+                    res.expression = L"URL 编码";
+                    res.copyValue = enc;
+                    res.displayValue = enc;
+                    return res;
+                }
+                if (cmd == L"urld")
+                {
+                    const std::wstring dec = UrlDecodeUtf8(arg);
+                    res.valid = true;
+                    res.expression = L"URL 解码";
+                    res.copyValue = dec;
+                    res.displayValue = dec;
+                    return res;
+                }
+                if (cmd == L"md5")
+                {
+                    const std::wstring h = ComputeHashHex(arg, false);
+                    if (!h.empty())
+                    {
+                        res.valid = true;
+                        res.expression = L"MD5";
+                        res.copyValue = h;
+                        res.displayValue = h;
+                        return res;
+                    }
+                }
+                if (cmd == L"sha256" || cmd == L"sha")
+                {
+                    const std::wstring h = ComputeHashHex(arg, true);
+                    if (!h.empty())
+                    {
+                        res.valid = true;
+                        res.expression = L"SHA-256";
+                        res.copyValue = h;
+                        res.displayValue = h;
+                        return res;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Unit conversion: "<number> <fromUnit> to <toUnit>" or "<number><fromUnit> to <toUnit>"
+    const size_t toPos = lower.find(L" to ");
+    if (toPos != std::wstring::npos && toPos > 1)
+    {
+        const std::wstring lhs = Trim(lower.substr(0, toPos));
+        const std::wstring toU = Trim(lower.substr(toPos + 4));
+        size_t numEnd = 0;
+        while (numEnd < lhs.size() && ((lhs[numEnd] >= L'0' && lhs[numEnd] <= L'9') || lhs[numEnd] == L'.' || lhs[numEnd] == L'-')) ++numEnd;
+        if (numEnd > 0 && !toU.empty())
+        {
+            const std::wstring fromU = Trim(lhs.substr(numEnd));
+            double v = 0.0;
+            bool parsedNum = false;
+            try { v = std::stod(lhs.substr(0, numEnd)); parsedNum = std::isfinite(v); } catch (...) {}
+            if (parsedNum && !fromU.empty())
+            {
+                auto tryConvert = [&](double& outVal, std::wstring& outUnit) -> bool {
+                    // Temperature
+                    if (fromU == L"c" && toU == L"f") { outVal = v * 9.0 / 5.0 + 32.0; outUnit = L"°F"; return true; }
+                    if (fromU == L"f" && toU == L"c") { outVal = (v - 32.0) * 5.0 / 9.0; outUnit = L"°C"; return true; }
+                    // CSS px <-> rem (16px base)
+                    if (fromU == L"px" && toU == L"rem") { outVal = v / 16.0; outUnit = L"rem"; return true; }
+                    if (fromU == L"rem" && toU == L"px") { outVal = v * 16.0; outUnit = L"px"; return true; }
+                    // Data size (base 1024)
+                    auto dataScale = [](const std::wstring& u) -> double {
+                        if (u == L"b") return 1.0;
+                        if (u == L"kb") return 1024.0;
+                        if (u == L"mb") return 1024.0 * 1024.0;
+                        if (u == L"gb") return 1024.0 * 1024.0 * 1024.0;
+                        if (u == L"tb") return 1024.0 * 1024.0 * 1024.0 * 1024.0;
+                        return 0.0;
+                    };
+                    if (dataScale(fromU) > 0 && dataScale(toU) > 0)
+                    {
+                        outVal = v * dataScale(fromU) / dataScale(toU);
+                        outUnit = toU;
+                        std::transform(outUnit.begin(), outUnit.end(), outUnit.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towupper(c)); });
+                        return true;
+                    }
+                    // Length (base meters)
+                    auto lenScale = [](const std::wstring& u) -> double {
+                        if (u == L"mm") return 0.001;
+                        if (u == L"cm") return 0.01;
+                        if (u == L"m") return 1.0;
+                        if (u == L"km") return 1000.0;
+                        if (u == L"in") return 0.0254;
+                        if (u == L"ft") return 0.3048;
+                        if (u == L"mi") return 1609.344;
+                        return 0.0;
+                    };
+                    if (lenScale(fromU) > 0 && lenScale(toU) > 0)
+                    {
+                        outVal = v * lenScale(fromU) / lenScale(toU);
+                        outUnit = toU;
+                        return true;
+                    }
+                    // Time (base seconds)
+                    auto timeScale = [](const std::wstring& u) -> double {
+                        if (u == L"s" || u == L"sec") return 1.0;
+                        if (u == L"m" || u == L"min") return 60.0;
+                        if (u == L"h" || u == L"hr") return 3600.0;
+                        if (u == L"d" || u == L"day") return 86400.0;
+                        return 0.0;
+                    };
+                    if (timeScale(fromU) > 0 && timeScale(toU) > 0)
+                    {
+                        outVal = v * timeScale(fromU) / timeScale(toU);
+                        outUnit = toU;
+                        return true;
+                    }
+                    return false;
+                };
+                double convVal = 0.0;
+                std::wstring convUnit;
+                if (tryConvert(convVal, convUnit))
+                {
+                    res.valid = true;
+                    res.expression = expr;
+                    res.copyValue = FormatNumberPlain(convVal);
+                    res.displayValue = FormatNumberWithCommas(convVal) + L" " + convUnit;
+                    return res;
+                }
+            }
+        }
+    }
+
+    // 3. Standard math / hex (0x) / binary (0b) expression
     double val = 0.0;
     ExprParser parser(expr);
     if (!parser.Parse(val)) return res;
@@ -514,6 +793,72 @@ CalcResult EvaluateInlineCalculator(const std::wstring& rawQuery)
     res.displayValue = FormatNumberWithCommas(val);
     res.copyValue = FormatNumberPlain(val);
     return res;
+}
+
+std::vector<WindowEntry> EnumerateSwitchableWindows(const std::wstring& query, HWND excludeHwnd)
+{
+    struct Ctx
+    {
+        std::wstring qLower;
+        HWND exclude;
+        std::vector<WindowEntry> results;
+    } ctx{ToLower(Trim(query)), excludeHwnd, {}};
+
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<Ctx*>(lp);
+        if (!hwnd || hwnd == c->exclude || !IsWindowVisible(hwnd)) return TRUE;
+        if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0) return TRUE;
+
+        wchar_t titleBuf[256]{};
+        const int len = GetWindowTextW(hwnd, titleBuf, 256);
+        if (len <= 0) return TRUE;
+        std::wstring title(titleBuf, static_cast<size_t>(len));
+        if (title == L"Program Manager" || title == L"Windows Input Experience") return TRUE;
+
+        std::wstring procName;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != 0)
+        {
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (hProc)
+            {
+                wchar_t pBuf[MAX_PATH]{};
+                DWORD pLen = MAX_PATH;
+                if (QueryFullProcessImageNameW(hProc, 0, pBuf, &pLen))
+                {
+                    std::wstring full(pBuf, pLen);
+                    const size_t sl = full.find_last_of(L"\\/");
+                    procName = (sl == std::wstring::npos) ? full : full.substr(sl + 1);
+                    if (procName.size() > 4 && ToLower(procName.substr(procName.size() - 4)) == L".exe")
+                        procName.resize(procName.size() - 4);
+                }
+                CloseHandle(hProc);
+            }
+        }
+
+        if (!c->qLower.empty())
+        {
+            const bool matchTitle = ToLower(title).find(c->qLower) != std::wstring::npos;
+            const bool matchProc = ToLower(procName).find(c->qLower) != std::wstring::npos;
+            if (!matchTitle && !matchProc) return TRUE;
+        }
+        c->results.push_back({hwnd, std::move(title), std::move(procName)});
+        return c->results.size() < 16 ? TRUE : FALSE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+
+    return ctx.results;
+}
+
+bool ActivateWindow(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+    BringWindowToTop(hwnd);
+    return true;
 }
 
 std::wstring UrlEncodeUtf8(const std::wstring& text)
@@ -566,12 +911,211 @@ bool CopyTextToClipboard(HWND owner, const std::wstring& text)
     return true;
 }
 
+std::wstring ReadTextFromClipboard(HWND owner)
+{
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return L"";
+    if (!OpenClipboard(owner)) return L"";
+    std::wstring result;
+    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT))
+    {
+        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData)))
+        {
+            result = ptr;
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
+std::wstring GenerateUuidV4()
+{
+    GUID guid{};
+    if (FAILED(CoCreateGuid(&guid))) return L"";
+    wchar_t buf[64]{};
+    std::swprintf(buf, 64,
+        L"%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        static_cast<unsigned long>(guid.Data1),
+        guid.Data2, guid.Data3,
+        guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3],
+        guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7]);
+    return buf;
+}
+
+std::wstring Base64EncodeUtf8(const std::wstring& text)
+{
+    static const char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const std::string utf8 = llp::persistence::WideToUtf8(text);
+    std::string out;
+    out.reserve(((utf8.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 2 < utf8.size())
+    {
+        const uint32_t n = (static_cast<uint32_t>(static_cast<unsigned char>(utf8[i])) << 16)
+            | (static_cast<uint32_t>(static_cast<unsigned char>(utf8[i + 1])) << 8)
+            | static_cast<uint32_t>(static_cast<unsigned char>(utf8[i + 2]));
+        out.push_back(kTable[(n >> 18) & 63]);
+        out.push_back(kTable[(n >> 12) & 63]);
+        out.push_back(kTable[(n >> 6) & 63]);
+        out.push_back(kTable[n & 63]);
+        i += 3;
+    }
+    if (i < utf8.size())
+    {
+        const uint32_t b0 = static_cast<unsigned char>(utf8[i]);
+        const uint32_t b1 = (i + 1 < utf8.size()) ? static_cast<unsigned char>(utf8[i + 1]) : 0;
+        const uint32_t n = (b0 << 16) | (b1 << 8);
+        out.push_back(kTable[(n >> 18) & 63]);
+        out.push_back(kTable[(n >> 12) & 63]);
+        out.push_back((i + 1 < utf8.size()) ? kTable[(n >> 6) & 63] : '=');
+        out.push_back('=');
+    }
+    return llp::persistence::Utf8ToWide(out);
+}
+
+bool Base64DecodeUtf8(const std::wstring& encoded, std::wstring& outText)
+{
+    const std::string src = llp::persistence::WideToUtf8(encoded);
+    std::vector<int> lut(256, -1);
+    const char* table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (int i = 0; i < 64; ++i) lut[static_cast<unsigned char>(table[i])] = i;
+    lut[static_cast<unsigned char>('-')] = 62;
+    lut[static_cast<unsigned char>('_')] = 63;
+
+    std::string bytes;
+    int val = 0, valb = -8;
+    for (unsigned char c : src)
+    {
+        if (c == '=' || c == ' ' || c == '\r' || c == '\n' || c == '\t') continue;
+        if (lut[c] == -1) return false;
+        val = (val << 6) + lut[c];
+        valb += 6;
+        if (valb >= 0)
+        {
+            bytes.push_back(static_cast<char>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    if (bytes.empty() && !src.empty()) return false;
+    outText = llp::persistence::Utf8ToWide(bytes);
+    return true;
+}
+
+std::wstring UrlDecodeUtf8(const std::wstring& encoded)
+{
+    const std::string src = llp::persistence::WideToUtf8(encoded);
+    std::string out;
+    out.reserve(src.size());
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < src.size(); ++i)
+    {
+        if (src[i] == '+')
+        {
+            out.push_back(' ');
+        }
+        else if (src[i] == '%' && i + 2 < src.size())
+        {
+            const int hi = hexVal(src[i + 1]);
+            const int lo = hexVal(src[i + 2]);
+            if (hi >= 0 && lo >= 0)
+            {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+            }
+            else out.push_back(src[i]);
+        }
+        else
+        {
+            out.push_back(src[i]);
+        }
+    }
+    return llp::persistence::Utf8ToWide(out);
+}
+
+std::wstring ComputeHashHex(const std::wstring& text, bool sha256)
+{
+    using NTSTATUS_T = LONG;
+    using OpenAlgFn = NTSTATUS_T(WINAPI*)(PVOID*, LPCWSTR, LPCWSTR, ULONG);
+    using CloseAlgFn = NTSTATUS_T(WINAPI*)(PVOID, ULONG);
+    using CreateHashFn = NTSTATUS_T(WINAPI*)(PVOID, PVOID*, PUCHAR, ULONG, PUCHAR, ULONG, ULONG);
+    using HashDataFn = NTSTATUS_T(WINAPI*)(PVOID, PUCHAR, ULONG, ULONG);
+    using FinishHashFn = NTSTATUS_T(WINAPI*)(PVOID, PUCHAR, ULONG, ULONG);
+    using DestroyHashFn = NTSTATUS_T(WINAPI*)(PVOID);
+
+    HMODULE mod = LoadLibraryW(L"bcrypt.dll");
+    if (!mod) return L"";
+    auto fnOpen = reinterpret_cast<OpenAlgFn>(GetProcAddress(mod, "BCryptOpenAlgorithmProvider"));
+    auto fnClose = reinterpret_cast<CloseAlgFn>(GetProcAddress(mod, "BCryptCloseAlgorithmProvider"));
+    auto fnCreate = reinterpret_cast<CreateHashFn>(GetProcAddress(mod, "BCryptCreateHash"));
+    auto fnHash = reinterpret_cast<HashDataFn>(GetProcAddress(mod, "BCryptHashData"));
+    auto fnFinish = reinterpret_cast<FinishHashFn>(GetProcAddress(mod, "BCryptFinishHash"));
+    auto fnDestroy = reinterpret_cast<DestroyHashFn>(GetProcAddress(mod, "BCryptDestroyHash"));
+    if (!fnOpen || !fnClose || !fnCreate || !fnHash || !fnFinish || !fnDestroy)
+    {
+        FreeLibrary(mod);
+        return L"";
+    }
+
+    const std::string utf8 = llp::persistence::WideToUtf8(text);
+    const ULONG digestLen = sha256 ? 32 : 16;
+    std::vector<unsigned char> digest(digestLen, 0);
+    PVOID hAlg = nullptr;
+    PVOID hHash = nullptr;
+    bool ok = false;
+    if (fnOpen(&hAlg, sha256 ? L"SHA256" : L"MD5", nullptr, 0) >= 0)
+    {
+        if (fnCreate(hAlg, &hHash, nullptr, 0, nullptr, 0, 0) >= 0)
+        {
+            if (fnHash(hHash, reinterpret_cast<PUCHAR>(const_cast<char*>(utf8.data())), static_cast<ULONG>(utf8.size()), 0) >= 0)
+            {
+                if (fnFinish(hHash, digest.data(), digestLen, 0) >= 0) ok = true;
+            }
+            fnDestroy(hHash);
+        }
+        fnClose(hAlg, 0);
+    }
+    FreeLibrary(mod);
+    if (!ok) return L"";
+
+    std::wostringstream oss;
+    oss << std::hex << std::nouppercase;
+    for (unsigned char b : digest)
+    {
+        oss << std::setw(2) << std::setfill(L'0') << static_cast<int>(b);
+    }
+    return oss.str();
+}
+
+bool FormatJsonPretty(const std::wstring& rawJson, std::wstring& prettyOut, int& lineCountOut)
+{
+    try
+    {
+        const std::string utf8 = llp::persistence::WideToUtf8(rawJson);
+        const Json parsed = Json::parse(utf8);
+        const std::string dumped = parsed.dump(2);
+        prettyOut = llp::persistence::Utf8ToWide(dumped);
+        lineCountOut = 1;
+        for (char c : dumped) if (c == '\n') ++lineCountOut;
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
 bool ExecuteHotword(
     const MatchResult& match,
     HWND hostHwnd,
     std::wstring& statusOut,
     bool& requestOpenSettings,
-    bool& requestOpenStats)
+    bool& requestOpenStats,
+    HWND targetWindow)
 {
     requestOpenSettings = false;
     requestOpenStats = false;
@@ -630,6 +1174,13 @@ bool ExecuteHotword(
             requestOpenStats = true;
             statusOut = L"打开键鼠统计";
             return true;
+        }
+        if (g_quickToolExecutor)
+        {
+            if (g_quickToolExecutor(e.target, match.argument, hostHwnd, targetWindow, statusOut))
+            {
+                return true;
+            }
         }
         statusOut = L"未知内置指令: " + e.target;
         return false;

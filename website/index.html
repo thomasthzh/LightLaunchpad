@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#070a12">
   <title>LightLaunchpad · Windows 原生液态玻璃启动台</title>
-  <meta name="description" content="LightLaunchpad 是一款 3.6 MB 单文件 Windows 原生 C++ 液态玻璃启动台：Alt+D 零延迟唤醒、72% 多屏指针随行、Everything 本地文件融合与纯本地键鼠热力图。">
+  <meta name="description" content="LightLaunchpad V1.14 · 4.03 MB 单文件 Windows 原生 C++ 液态玻璃启动台：Alt+D 聚焦栏与离线开发微工具、Alt+V 液态剪贴板与 F3 屏幕贴图、液态取色器、Ctrl+Alt+D 鼠标连点器、防休眠、窗口分屏、硬件亮度直控与纯本地多维热力图。">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
   <link rel="stylesheet" href="style.css">
   <script defer src="hero-film.js"></script>
@@ -17,7 +17,7 @@
       <a class="brand" href="#hero">
         <img src="assets/logo.svg" alt="LightLaunchpad 徽标" width="28" height="28">
         <span>LightLaunchpad</span>
-        <span class="ver-pill">V1.13</span>
+        <span class="ver-pill">V1.14</span>
       </a>
       <nav class="nav" aria-label="主导航">
         <a href="#hero">英雄影片</a>
@@ -38,7 +38,7 @@
           <div class="hero-copy">
             <p class="eyebrow">WINDOWS NATIVE C++ · MACOS 26 LIQUID GLASS</p>
             <h1>轻若无物，<span class="accent-text">一触即达。</span></h1>
-            <p class="lead">单文件 3.6 MB 原生启动台。按下 <kbd>Alt</kbd> + <kbd>D</kbd>，在鼠标所在屏幕唤出真实折射的液态玻璃聚焦窗——零 Electron，零运行时，静默常驻低于 60 MiB。</p>
+            <p class="lead">单文件 4.03 MB 原生 C++ 效率中枢。按下 <kbd>Alt</kbd> + <kbd>D</kbd> 唤出液态玻璃聚焦窗，<kbd>Alt</kbd> + <kbd>V</kbd> 打开液态剪贴板与 <kbd>F3</kbd> 贴图，<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> 秒开原生连点器——还内置离线开发微工具、取色器、防休眠、分屏、硬件亮度与纯本地多维热力图。</p>
           </div>
           <div class="hero-actions">
             <a class="btn btn-primary btn-lg" href="https://github.com/thomasthzh/LightLaunchpad/releases/latest" target="_blank" rel="noopener">
@@ -58,14 +58,15 @@
           <div class="film-hud">
             <div class="film-chapters" role="tablist" aria-label="影片章节">
               <button type="button" class="film-chapter is-active">01 · Alt+D</button>
-              <button type="button" class="film-chapter">02 · 液态玻璃</button>
-              <button type="button" class="film-chapter">03 · 光标下方</button>
-              <button type="button" class="film-chapter">04 · 剪贴板与热词</button>
-              <button type="button" class="film-chapter">05 · 热力图与时长</button>
-              <button type="button" class="film-chapter">06 · 终极定格</button>
+              <button type="button" class="film-chapter">02 · 开发微工具</button>
+              <button type="button" class="film-chapter">03 · F3 屏幕贴图</button>
+              <button type="button" class="film-chapter">04 · 液态取色</button>
+              <button type="button" class="film-chapter">05 · 连点器套件</button>
+              <button type="button" class="film-chapter">06 · 多维热力图</button>
+              <button type="button" class="film-chapter">07 · 4.03 MB</button>
             </div>
             <div class="film-controls">
-              <span id="film-timecode" class="timecode">0.0s / 16.5s</span>
+              <span id="film-timecode" class="timecode">0.0s / 22.0s</span>
               <button id="film-play" type="button" class="hud-btn">暂停</button>
               <button id="film-mute" type="button" class="hud-btn">开启音效</button>
               <button id="film-replay" type="button" class="hud-btn">重播</button>
@@ -233,8 +234,8 @@
     <section id="download" class="section download-section">
       <div class="container">
         <div class="metrics-strip">
-          <div class="metric"><strong>3.86 MB</strong><span>单文件原生 EXE</span></div>
-          <div class="metric"><strong>&lt; 60 MiB</strong><span>隐藏常驻内存</span></div>
+          <div class="metric"><strong>4.03 MB</strong><span>单文件原生 EXE</span></div>
+          <div class="metric"><strong>10+ 工具</strong><span>贴图/取色/连点/分屏</span></div>
           <div class="metric"><strong>60 Hz</strong><span>DX11 / D2D 渲染</span></div>
           <div class="metric"><strong>0 依赖</strong><span>免 .NET / WebView</span></div>
           <div class="metric"><strong>100% 本地</strong><span>零云端遥测</span></div>

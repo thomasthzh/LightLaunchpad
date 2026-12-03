@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,17 @@ struct CalcResult
     std::wstring expression;
 };
 
+struct WindowEntry
+{
+    HWND hwnd = nullptr;
+    std::wstring title;
+    std::wstring processName;
+};
+
+// Enumerates visible top-level application windows matching query (for Spotlight 'w ' switcher).
+std::vector<WindowEntry> EnumerateSwitchableWindows(const std::wstring& query, HWND excludeHwnd = nullptr);
+bool ActivateWindow(HWND hwnd);
+
 class HotwordStore
 {
 public:
@@ -76,14 +88,28 @@ std::string ActionKindToString(ActionKind kind);
 ActionKind ActionKindFromString(const std::string& value);
 
 // Executes a matched hotword (builtin Win32 APIs, ShellExecuteW URL/Path, or CreateProcessW command).
+// targetWindow is the last active external foreground window before Spotlight opened.
 // Returns true if executed; statusOut describes the outcome or error.
 bool ExecuteHotword(
     const MatchResult& match,
     HWND hostHwnd,
     std::wstring& statusOut,
     bool& requestOpenSettings,
-    bool& requestOpenStats);
+    bool& requestOpenStats,
+    HWND targetWindow = nullptr);
+
+using QuickToolExecutor = std::function<bool(const std::wstring& target, const std::wstring& arg, HWND hostHwnd, HWND targetWindow, std::wstring& statusOut)>;
+void SetQuickToolExecutor(QuickToolExecutor executor);
 
 bool CopyTextToClipboard(HWND owner, const std::wstring& text);
+std::wstring ReadTextFromClipboard(HWND owner);
+
+// Offline developer utilities (used by EvaluateInlineCalculator and unit tests).
+std::wstring GenerateUuidV4();
+std::wstring Base64EncodeUtf8(const std::wstring& text);
+bool Base64DecodeUtf8(const std::wstring& encoded, std::wstring& outText);
+std::wstring UrlDecodeUtf8(const std::wstring& encoded);
+std::wstring ComputeHashHex(const std::wstring& text, bool sha256);
+bool FormatJsonPretty(const std::wstring& rawJson, std::wstring& prettyOut, int& lineCountOut);
 
 } // namespace llp::hotwords

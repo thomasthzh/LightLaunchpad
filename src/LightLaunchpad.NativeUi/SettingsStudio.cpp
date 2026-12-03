@@ -4,6 +4,8 @@
 #include <dwmapi.h>
 #include <dwrite.h>
 #include <wincodec.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -774,12 +776,77 @@ std::wstring FormatFocusDuration(std::uint64_t secs, bool zh)
     if (mins < 60) return std::to_wstring(mins) + (zh ? L" 分钟" : L"m");
     const std::uint64_t hrs = mins / 60;
     const std::uint64_t rem = mins % 60;
-    return std::to_wstring(hrs) + (zh ? L" 小时 " : L"h ") + std::to_wstring(rem) + (zh ? L" 分" : L"m");
+    return std::to_wstring(hrs) + (zh ? L"h " : L"h ") + std::to_wstring(rem) + (zh ? L"m" : L"m");
+}
+
+std::wstring FormatActiveMinutes(std::uint64_t mins, bool zh)
+{
+    if (mins == 0) return zh ? L"0 分钟" : L"0m";
+    if (mins < 60) return std::to_wstring(mins) + (zh ? L" 分钟" : L"m");
+    const std::uint64_t h = mins / 60;
+    const std::uint64_t m = mins % 60;
+    return std::to_wstring(h) + L"h " + std::to_wstring(m) + L"m";
+}
+
+bool IsLeftHandVk(int vk)
+{
+    switch (vk)
+    {
+    case VK_OEM_3: case '1': case '2': case '3': case '4': case '5':
+    case VK_TAB: case 'Q': case 'W': case 'E': case 'R': case 'T':
+    case VK_CAPITAL: case 'A': case 'S': case 'D': case 'F': case 'G':
+    case VK_LSHIFT: case 'Z': case 'X': case 'C': case 'V': case 'B':
+    case VK_LCONTROL: case VK_LWIN: case VK_LMENU:
+        return true;
+    default: return false;
+    }
+}
+
+bool IsRightHandVk(int vk)
+{
+    switch (vk)
+    {
+    case '6': case '7': case '8': case '9': case '0': case VK_OEM_MINUS: case VK_OEM_PLUS: case VK_BACK:
+    case 'Y': case 'U': case 'I': case 'O': case 'P': case VK_OEM_4: case VK_OEM_6: case VK_OEM_5:
+    case 'H': case 'J': case 'K': case 'L': case VK_OEM_1: case VK_OEM_7: case VK_RETURN:
+    case 'N': case 'M': case VK_OEM_COMMA: case VK_OEM_PERIOD: case VK_OEM_2: case VK_RSHIFT:
+    case VK_RMENU: case VK_RCONTROL: case VK_LEFT: case VK_UP: case VK_DOWN: case VK_RIGHT:
+        return true;
+    default: return false;
+    }
+}
+
+std::wstring ShortVkLabel(int vk)
+{
+    if (vk >= 'A' && vk <= 'Z') return std::wstring(1, static_cast<wchar_t>(vk));
+    if (vk >= '0' && vk <= '9') return std::wstring(1, static_cast<wchar_t>(vk));
+    switch (vk)
+    {
+    case VK_SPACE: return L"Space";
+    case VK_RETURN: return L"Enter";
+    case VK_BACK: return L"Bksp";
+    case VK_TAB: return L"Tab";
+    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return L"Shift";
+    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return L"Ctrl";
+    case VK_MENU: case VK_LMENU: case VK_RMENU: return L"Alt";
+    case VK_ESCAPE: return L"Esc";
+    case VK_LEFT: return L"←";
+    case VK_RIGHT: return L"→";
+    case VK_UP: return L"↑";
+    case VK_DOWN: return L"↓";
+    case VK_OEM_COMMA: return L",";
+    case VK_OEM_PERIOD: return L".";
+    case VK_OEM_2: return L"/";
+    case VK_OEM_1: return L";";
+    case VK_OEM_MINUS: return L"-";
+    case VK_OEM_PLUS: return L"=";
+    default: return L"";
+    }
 }
 
 void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, float width, float& y, bool zh)
 {
-    // Range Switcher Pill: Today / 7 Days / 30 Days
+    // 1. Range Switcher Pill + Active Streak / Daily Average Insight Badge
     const float segW = 240.0f;
     const float segH = 30.0f;
     const D2D1_RECT_F segBg = D2D1::RectF(left, y, left + segW, y + segH);
@@ -802,11 +869,33 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
         DrawTextBox(s, rangeLabels[static_cast<size_t>(i)], s->fmtControl, ir, active ? pal.textPrimary : pal.textSecondary);
         s->hitZones.push_back({HitKind::Segment, "statsRange", i, ir, 0, 0, L"", 0});
     }
+
+    // Compute 30d streak & daily average
+    const auto& recentAll = s->stats.recentDays;
+    std::uint64_t total30d = 0;
+    int activeDays30d = 0;
+    for (const auto& d : recentAll)
+    {
+        total30d += d.keystrokes;
+        if (d.keystrokes > 0 || d.TotalClicks() > 0) ++activeDays30d;
+    }
+    const std::uint64_t avgDaily = activeDays30d > 0 ? (total30d / static_cast<std::uint64_t>(activeDays30d)) : 0;
+    const std::wstring streakTxt = zh
+        ? (L"活跃 " + std::to_wstring(activeDays30d) + L" 天  ·  日均 " + FormatComma(avgDaily) + L" 键")
+        : (std::to_wstring(activeDays30d) + L" active days  ·  avg " + FormatComma(avgDaily) + L"/day");
+    const D2D1_RECT_F posterBtnR = D2D1::RectF(left + width - 118.0f, y, left + width, y + segH);
+    const bool posterHov = (s->hoveredKind == HitKind::Button && s->hoveredId == "exportStatsPoster");
+    FillRoundRect(s, posterBtnR, 8.0f, posterHov ? pal.accentHover : pal.accent);
+    DrawTextBox(s, zh ? L"导出战报 PNG" : L"Export PNG", s->fmtControl, posterBtnR, Rgba(255, 255, 255));
+    s->hitZones.push_back({HitKind::Button, "exportStatsPoster", 0, posterBtnR, 0, 0, L"", 0});
+
+    const D2D1_RECT_F streakR = D2D1::RectF(left + width - 354.0f, y, left + width - 128.0f, y + segH);
+    FillRoundRect(s, streakR, 8.0f, pal.accentSoft);
+    DrawTextBox(s, streakTxt, s->fmtCenter, streakR, pal.accentText);
     y += segH + 14.0f;
 
     // Aggregate DailyStats for selected range (1 / 7 / 30 days)
     llp::stats::DailyStats agg;
-    const auto& recentAll = s->stats.recentDays;
     if (s->statsRangeIndex == 0)
     {
         agg = s->stats.today;
@@ -823,59 +912,93 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
             agg.rightClicks += d.rightClicks;
             agg.middleClicks += d.middleClicks;
             agg.wheelSteps += d.wheelSteps;
+            agg.wheelUpSteps += d.wheelUpSteps;
+            agg.wheelDownSteps += d.wheelDownSteps;
             agg.mouseDistancePx += d.mouseDistancePx;
+            agg.activeMinutes += d.activeMinutes;
+            agg.peakKpm = std::max(agg.peakKpm, d.peakKpm);
+            agg.shortcutCount += d.shortcutCount;
+            agg.copyCount += d.copyCount;
+            agg.pasteCount += d.pasteCount;
+            agg.undoCount += d.undoCount;
+            agg.saveCount += d.saveCount;
+            agg.altTabCount += d.altTabCount;
+            for (size_t h = 0; h < 24; ++h)
+            {
+                agg.hourlyKeystrokes[h] += d.hourlyKeystrokes[h];
+                agg.hourlyClicks[h] += d.hourlyClicks[h];
+            }
             for (size_t vk = 0; vk < 256; ++vk) agg.keyCounts[vk] += d.keyCounts[vk];
+            for (size_t gi = 0; gi < agg.clickGrid.size(); ++gi) agg.clickGrid[gi] += d.clickGrid[gi];
             for (const auto& kv : d.appFocusSeconds) agg.appFocusSeconds[kv.first] += kv.second;
+            for (const auto& kv : d.appKeystrokes) agg.appKeystrokes[kv.first] += kv.second;
         }
     }
-    // 4 KPI Cards first (content before controls!)
-    const auto& today = agg;
-    std::uint64_t total30d = 0;
-    for (const auto& d : s->stats.recentDays) total30d += d.keystrokes;
-    const std::uint64_t totalClicks = today.leftClicks + today.rightClicks + today.middleClicks;
+
+    // 2. 8 Rich KPI Cards (2 rows x 4 columns)
+    const std::uint64_t totalClicks = agg.TotalClicks();
+    const std::uint64_t bkspCount = agg.keyCounts[VK_BACK];
+    const double bkspPct = agg.keystrokes > 0 ? (100.0 * static_cast<double>(bkspCount) / static_cast<double>(agg.keystrokes)) : 0.0;
+    std::wostringstream bkspOss;
+    bkspOss << std::fixed << std::setprecision(1) << bkspPct << L"%";
+    const std::uint64_t avgKpm = agg.activeMinutes > 0 ? (agg.keystrokes / agg.activeMinutes) : 0;
+
     struct Kpi { std::wstring label; std::wstring val; std::wstring sub; D2D1_COLOR_F accent; };
-    const std::array<Kpi, 4> kpis = {{
-        {zh ? L"今日按键" : L"Keystrokes", FormatComma(today.keystrokes),
-            zh ? (L"累计 " + FormatComma(total30d)) : (L"30d " + FormatComma(total30d)),
+    const std::array<Kpi, 8> kpis = {{
+        {zh ? L"总按键数" : L"Keystrokes", FormatComma(agg.keystrokes),
+            zh ? (L"30日累计 " + FormatComma(total30d)) : (L"30d total " + FormatComma(total30d)),
             Rgba(59, 130, 246)},
         {zh ? L"鼠标点击" : L"Mouse Clicks", FormatComma(totalClicks),
-            (zh ? L"左 " : L"L ") + std::to_wstring(today.leftClicks) + (zh ? L" · 右 " : L" · R ") + std::to_wstring(today.rightClicks),
+            (zh ? L"左 " : L"L ") + std::to_wstring(agg.leftClicks) + (zh ? L" · 右 " : L" · R ") + std::to_wstring(agg.rightClicks),
             Rgba(16, 185, 129)},
-        {zh ? L"滚轮滚动" : L"Wheel Scrolls", FormatComma(today.wheelSteps),
-            zh ? L"今日滚轮刻度" : L"Scroll notches today",
+        {zh ? L"滚轮滚动" : L"Wheel Scrolls", FormatComma(agg.wheelSteps),
+            L"↑ " + FormatComma(agg.wheelUpSteps) + L"  ·  ↓ " + FormatComma(agg.wheelDownSteps),
             Rgba(245, 158, 11)},
-        {zh ? L"鼠标行程" : L"Mouse Distance", FormatDistance(today.mouseDistancePx),
-            zh ? L"今日指针移动距离" : L"Cursor travel today",
-            Rgba(168, 85, 247)}
+        {zh ? L"鼠标行程" : L"Mouse Distance", FormatDistance(agg.mouseDistancePx),
+            zh ? L"指针累计移动距离" : L"Total cursor travel",
+            Rgba(168, 85, 247)},
+        {zh ? L"有效活跃时长" : L"Active Time", FormatActiveMinutes(agg.activeMinutes, zh),
+            zh ? L"有键鼠输入的分钟数" : L"Minutes with input",
+            Rgba(14, 165, 233)},
+        {zh ? L"峰值手速 (KPM)" : L"Peak Speed (KPM)", FormatComma(agg.peakKpm),
+            (zh ? L"活跃均速 " : L"Avg ") + FormatComma(avgKpm) + (zh ? L" 键/分" : L" kpm"),
+            Rgba(236, 72, 153)},
+        {zh ? L"快捷键组合" : L"Shortcuts", FormatComma(agg.shortcutCount),
+            L"C " + std::to_wstring(agg.copyCount) + L" · V " + std::to_wstring(agg.pasteCount) + L" · Z " + std::to_wstring(agg.undoCount),
+            Rgba(99, 102, 241)},
+        {zh ? L"退格修正率" : L"Backspace Rate", bkspOss.str(),
+            (zh ? L"退格 " : L"Bksp ") + FormatComma(bkspCount) + (zh ? L" 次" : L" times"),
+            Rgba(249, 115, 22)}
     }};
 
-    const float gap = 12.0f;
+    const float gap = 10.0f;
     const float kpiW = (width - gap * 3.0f) / 4.0f;
-    const float kpiH = 88.0f;
-    for (int i = 0; i < 4; ++i)
+    const float kpiH = 82.0f;
+    for (int i = 0; i < 8; ++i)
     {
-        const float kx = left + i * (kpiW + gap);
-        const D2D1_RECT_F kr = D2D1::RectF(kx, y, kx + kpiW, y + kpiH);
+        const int r = i / 4;
+        const int c = i % 4;
+        const float kx = left + static_cast<float>(c) * (kpiW + gap);
+        const float ky = y + static_cast<float>(r) * (kpiH + gap);
+        const D2D1_RECT_F kr = D2D1::RectF(kx, ky, kx + kpiW, ky + kpiH);
         FillRoundRect(s, kr, kCardRadius, pal.cardBg);
         StrokeRoundRect(s, kr, kCardRadius, pal.cardBorder, 1.0f);
-        // Subtle top accent bar
-        FillRoundRect(s, D2D1::RectF(kx + 14.0f, y + 12.0f, kx + 34.0f, y + 15.5f), 1.8f, kpis[static_cast<size_t>(i)].accent);
-        DrawTextBox(s, kpis[static_cast<size_t>(i)].label, s->fmtSmall, D2D1::RectF(kx + 14.0f, y + 20.0f, kx + kpiW - 10.0f, y + 36.0f), pal.textSecondary);
-        DrawTextBox(s, kpis[static_cast<size_t>(i)].val, s->fmtKpiVal, D2D1::RectF(kx + 14.0f, y + 36.0f, kx + kpiW - 10.0f, y + 66.0f), pal.textPrimary);
-        DrawTextBox(s, kpis[static_cast<size_t>(i)].sub, s->fmtSmall, D2D1::RectF(kx + 14.0f, y + 66.0f, kx + kpiW - 10.0f, y + 82.0f), pal.textMuted);
+        FillRoundRect(s, D2D1::RectF(kx + 14.0f, ky + 11.0f, kx + 32.0f, ky + 14.5f), 1.8f, kpis[static_cast<size_t>(i)].accent);
+        DrawTextBox(s, kpis[static_cast<size_t>(i)].label, s->fmtSmall, D2D1::RectF(kx + 14.0f, ky + 18.0f, kx + kpiW - 10.0f, ky + 34.0f), pal.textSecondary);
+        DrawTextBox(s, kpis[static_cast<size_t>(i)].val, s->fmtKpiVal, D2D1::RectF(kx + 14.0f, ky + 33.0f, kx + kpiW - 10.0f, ky + 61.0f), pal.textPrimary);
+        DrawTextBox(s, kpis[static_cast<size_t>(i)].sub, s->fmtSmall, D2D1::RectF(kx + 14.0f, ky + 61.0f, kx + kpiW - 10.0f, ky + 77.0f), pal.textMuted);
     }
-    y += kpiH + 16.0f;
+    y += kpiH * 2.0f + gap + 16.0f;
 
-    // 2D ANSI Keyboard Heatmap Card
-    const float hmH = 244.0f;
+    // 3. 2D ANSI Keyboard Heatmap + L/R Hand Balance + Top 5 Keys
+    const float hmH = 304.0f;
     const D2D1_RECT_F hmCard = D2D1::RectF(left, y, left + width, y + hmH);
     FillRoundRect(s, hmCard, kCardRadius, pal.cardBg);
     StrokeRoundRect(s, hmCard, kCardRadius, pal.cardBorder, 1.0f);
 
-    DrawTextBox(s, zh ? L"今日按键热力图" : L"Today's Keyboard Heatmap", s->fmtRowTitle,
-        D2D1::RectF(left + 18.0f, y + 12.0f, left + 260.0f, y + 36.0f), pal.textPrimary);
+    DrawTextBox(s, zh ? L"键盘热力图与左右手均衡" : L"Keyboard Heatmap & Hand Balance", s->fmtRowTitle,
+        D2D1::RectF(left + 18.0f, y + 12.0f, left + 290.0f, y + 36.0f), pal.textPrimary);
 
-    // Hover readout or legend on right of header
     if (!s->hoveredKeyLabel.empty())
     {
         const std::wstring tip = s->hoveredKeyLabel + L"  ·  " + FormatComma(s->hoveredKeyCount) + (zh ? L" 次" : L" presses");
@@ -897,13 +1020,13 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
     }
 
     std::uint64_t maxKey = 1;
-    for (std::uint64_t c : today.keyCounts) maxKey = std::max(maxKey, c);
+    for (std::uint64_t c : agg.keyCounts) maxKey = std::max(maxKey, c);
     const double logMax = std::log1p(static_cast<double>(maxKey));
 
     const float kbPadX = 18.0f;
-    const float kbTop = y + 46.0f;
+    const float kbTop = y + 44.0f;
     const float kbW = width - kbPadX * 2.0f;
-    const float kbH = hmH - 62.0f;
+    const float kbH = 184.0f;
     const float rowGap = 5.0f;
     const float keyGap = 4.5f;
     const float rowH = (kbH - rowGap * 4.0f) / 5.0f;
@@ -922,10 +1045,10 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
         {
             const float kw = unitW * k.widthUnits;
             const D2D1_RECT_F kr = D2D1::RectF(kx, ky, kx + kw, ky + rowH);
-            std::uint64_t count = (k.vk >= 0 && k.vk < 256) ? today.keyCounts[static_cast<size_t>(k.vk)] : 0;
-            if (k.vk == VK_LSHIFT) count += today.keyCounts[VK_SHIFT];
-            if (k.vk == VK_LCONTROL) count += today.keyCounts[VK_CONTROL];
-            if (k.vk == VK_LMENU) count += today.keyCounts[VK_MENU];
+            std::uint64_t count = (k.vk >= 0 && k.vk < 256) ? agg.keyCounts[static_cast<size_t>(k.vk)] : 0;
+            if (k.vk == VK_LSHIFT) count += agg.keyCounts[VK_SHIFT];
+            if (k.vk == VK_LCONTROL) count += agg.keyCounts[VK_CONTROL];
+            if (k.vk == VK_LMENU) count += agg.keyCounts[VK_MENU];
             const double ratio = (count > 0 && logMax > 0.0) ? (std::log1p(static_cast<double>(count)) / logMax) : 0.0;
             const bool isHovered = (s->hoveredKind == HitKind::HeatmapKey && s->hoveredIndex == k.vk);
 
@@ -937,29 +1060,191 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
             kx += kw + keyGap;
         }
     }
-    y += hmH + 18.0f;
 
-    // 7-Day Daily Trend Card
-    const float trH = 186.0f;
+    // Bottom Strip inside Heatmap Card: Left/Right Hand Balance + Top 5 Keys
+    std::uint64_t leftHand = 0, rightHand = 0;
+    std::vector<std::pair<int, std::uint64_t>> topKeys;
+    for (int vk = 1; vk < 256; ++vk)
+    {
+        const std::uint64_t c = agg.keyCounts[static_cast<size_t>(vk)];
+        if (c == 0) continue;
+        if (IsLeftHandVk(vk)) leftHand += c;
+        else if (IsRightHandVk(vk)) rightHand += c;
+        if (!ShortVkLabel(vk).empty()) topKeys.push_back({vk, c});
+    }
+    std::sort(topKeys.begin(), topKeys.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    if (topKeys.size() > 5) topKeys.resize(5);
+
+    const float subY = kbTop + kbH + 14.0f;
+    const std::uint64_t handSum = std::max<std::uint64_t>(1, leftHand + rightHand);
+    const int leftPct = static_cast<int>(std::lround(100.0 * static_cast<double>(leftHand) / static_cast<double>(handSum)));
+    const int rightPct = 100 - leftPct;
+    const float balW = 210.0f;
+    DrawTextBox(s, (zh ? L"左手 " : L"L ") + std::to_wstring(leftPct) + L"%  /  " + (zh ? L"右手 " : L"R ") + std::to_wstring(rightPct) + L"%",
+        s->fmtSmall, D2D1::RectF(left + 18.0f, subY, left + 18.0f + balW, subY + 18.0f), pal.textSecondary);
+    const float barY = subY + 24.0f;
+    FillRoundRect(s, D2D1::RectF(left + 18.0f, barY, left + 18.0f + balW, barY + 8.0f), 4.0f, Rgba(168, 85, 247, 0.85f));
+    FillRoundRect(s, D2D1::RectF(left + 18.0f, barY, left + 18.0f + balW * (static_cast<float>(leftPct) / 100.0f), barY + 8.0f), 4.0f, Rgba(59, 130, 246, 0.92f));
+
+    // Top 5 Keys Pills on right half of bottom strip
+    float tx = left + 250.0f;
+    DrawTextBox(s, zh ? L"高频 Top 5 键帽" : L"Top 5 Keys", s->fmtSmall, D2D1::RectF(tx, subY, left + width - 18.0f, subY + 18.0f), pal.textSecondary);
+    for (size_t i = 0; i < topKeys.size(); ++i)
+    {
+        const std::wstring lbl = ShortVkLabel(topKeys[i].first) + L" " + FormatComma(topKeys[i].second);
+        const float pw = std::min(88.0f, (left + width - 18.0f - tx) / static_cast<float>(topKeys.size() - i) - 6.0f);
+        if (pw < 42.0f) break;
+        const D2D1_RECT_F pr = D2D1::RectF(tx, subY + 20.0f, tx + pw, subY + 42.0f);
+        FillRoundRect(s, pr, 6.0f, pal.segmentBg);
+        StrokeRoundRect(s, pr, 6.0f, pal.cardBorder, 1.0f);
+        DrawTextBox(s, lbl, s->fmtKey, pr, i == 0 ? pal.accentText : pal.textPrimary);
+        tx += pw + 6.0f;
+    }
+    y += hmH + 16.0f;
+
+    // 4. 24-Hour Circadian Rhythm Chart
+    const float hrH = 178.0f;
+    const D2D1_RECT_F hrCard = D2D1::RectF(left, y, left + width, y + hrH);
+    FillRoundRect(s, hrCard, kCardRadius, pal.cardBg);
+    StrokeRoundRect(s, hrCard, kCardRadius, pal.cardBorder, 1.0f);
+    DrawTextBox(s, zh ? L"24 小时输入节律分布" : L"24-Hour Input Rhythm", s->fmtRowTitle,
+        D2D1::RectF(left + 18.0f, y + 12.0f, left + 260.0f, y + 36.0f), pal.textPrimary);
+
+    size_t peakHour = 0;
+    std::uint64_t peakHourVal = 0;
+    for (size_t h = 0; h < 24; ++h)
+    {
+        if (agg.hourlyKeystrokes[h] > peakHourVal) { peakHourVal = agg.hourlyKeystrokes[h]; peakHour = h; }
+    }
+    if (peakHourVal > 0)
+    {
+        wchar_t hb[32]{};
+        std::swprintf(hb, 32, L"%02u:00", static_cast<unsigned>(peakHour));
+        const std::wstring pkTxt = (zh ? L"巅峰时段 " : L"Peak ") + std::wstring(hb) + L" · " + FormatComma(peakHourVal);
+        const D2D1_RECT_F pkR = D2D1::RectF(left + width - 196.0f, y + 13.0f, left + width - 18.0f, y + 35.0f);
+        FillRoundRect(s, pkR, 6.0f, pal.accentSoft);
+        DrawTextBox(s, pkTxt, s->fmtCenter, pkR, pal.accentText);
+    }
+
+    const float hChartL = left + 20.0f;
+    const float hChartR = left + width - 20.0f;
+    const float hChartTop = y + 48.0f;
+    const float hChartBot = y + hrH - 28.0f;
+    const float hChartH = hChartBot - hChartTop;
+    const float hSlot = (hChartR - hChartL) / 24.0f;
+    const float hBarW = std::max(5.0f, hSlot * 0.58f);
+    const std::uint64_t hMax = std::max<std::uint64_t>(1, peakHourVal);
+
+    s->brush->SetColor(pal.hairline);
+    s->rt->DrawLine(D2D1::Point2F(hChartL, hChartBot), D2D1::Point2F(hChartR, hChartBot), s->brush, 1.0f);
+    for (size_t h = 0; h < 24; ++h)
+    {
+        const float cx = hChartL + (static_cast<float>(h) + 0.5f) * hSlot;
+        const float frac = static_cast<float>(agg.hourlyKeystrokes[h]) / static_cast<float>(hMax);
+        const float bh = agg.hourlyKeystrokes[h] > 0 ? std::max(4.0f, frac * (hChartH - 6.0f)) : 2.0f;
+        const bool isPeak = (peakHourVal > 0 && h == peakHour);
+        FillRoundRect(s, D2D1::RectF(cx - hBarW * 0.5f, hChartBot - bh, cx + hBarW * 0.5f, hChartBot), 3.0f,
+            isPeak ? pal.accent : (agg.hourlyKeystrokes[h] > 0 ? Rgba(56, 189, 248, s->vm.darkMode ? 0.58f : 0.45f) : pal.segmentBg));
+        if (h % 3 == 0)
+        {
+            wchar_t lb[8]{};
+            std::swprintf(lb, 8, L"%02u", static_cast<unsigned>(h));
+            DrawTextBox(s, lb, s->fmtCenter, D2D1::RectF(cx - 14.0f, hChartBot + 4.0f, cx + 14.0f, hChartBot + 22.0f), pal.textMuted);
+        }
+    }
+    y += hrH + 16.0f;
+
+    // 5. Side-by-Side Split Cards: Left = Efficiency Shortcuts | Right = Key Zone Breakdown
+    const float splitGap = 14.0f;
+    const float halfW = (width - splitGap) * 0.5f;
+    const float splitH = 210.0f;
+
+    // Left Card: Top Efficiency Shortcuts
+    const D2D1_RECT_F scCard = D2D1::RectF(left, y, left + halfW, y + splitH);
+    FillRoundRect(s, scCard, kCardRadius, pal.cardBg);
+    StrokeRoundRect(s, scCard, kCardRadius, pal.cardBorder, 1.0f);
+    DrawTextBox(s, zh ? L"高频效率快捷键" : L"Top Efficiency Shortcuts", s->fmtRowTitle,
+        D2D1::RectF(left + 16.0f, y + 12.0f, left + halfW - 16.0f, y + 36.0f), pal.textPrimary);
+
+    struct ScItem { std::wstring name; std::uint64_t val; D2D1_COLOR_F col; };
+    const std::array<ScItem, 5> scItems = {{
+        {zh ? L"Ctrl+C  复制" : L"Ctrl+C  Copy", agg.copyCount, Rgba(59, 130, 246)},
+        {zh ? L"Ctrl+V  粘贴" : L"Ctrl+V  Paste", agg.pasteCount, Rgba(16, 185, 129)},
+        {zh ? L"Ctrl+Z  撤销" : L"Ctrl+Z  Undo", agg.undoCount, Rgba(245, 158, 11)},
+        {zh ? L"Ctrl+S  保存" : L"Ctrl+S  Save", agg.saveCount, Rgba(168, 85, 247)},
+        {zh ? L"Alt+Tab 切窗" : L"Alt+Tab Switch", agg.altTabCount, Rgba(14, 165, 233)}
+    }};
+    std::uint64_t scMax = 1;
+    for (const auto& si : scItems) scMax = std::max(scMax, si.val);
+    for (size_t i = 0; i < scItems.size(); ++i)
+    {
+        const float ry = y + 46.0f + static_cast<float>(i) * 30.0f;
+        DrawTextBox(s, scItems[i].name, s->fmtSmall, D2D1::RectF(left + 16.0f, ry, left + 120.0f, ry + 22.0f), pal.textPrimary);
+        const float bl = left + 122.0f;
+        const float bw = std::max(40.0f, halfW - 188.0f);
+        const float frac = static_cast<float>(scItems[i].val) / static_cast<float>(scMax);
+        FillRoundRect(s, D2D1::RectF(bl, ry + 6.0f, bl + bw, ry + 15.0f), 4.5f, pal.segmentBg);
+        if (scItems[i].val > 0) FillRoundRect(s, D2D1::RectF(bl, ry + 6.0f, bl + std::max(6.0f, bw * frac), ry + 15.0f), 4.5f, scItems[i].col);
+        DrawTextBox(s, FormatComma(scItems[i].val), s->fmtSmall, D2D1::RectF(bl + bw + 8.0f, ry, left + halfW - 12.0f, ry + 22.0f), pal.textSecondary);
+    }
+
+    // Right Card: Key Zone Breakdown
+    const float rLeft = left + halfW + splitGap;
+    const D2D1_RECT_F znCard = D2D1::RectF(rLeft, y, rLeft + halfW, y + splitH);
+    FillRoundRect(s, znCard, kCardRadius, pal.cardBg);
+    StrokeRoundRect(s, znCard, kCardRadius, pal.cardBorder, 1.0f);
+    DrawTextBox(s, zh ? L"键区构成与操作分布" : L"Key Zone Breakdown", s->fmtRowTitle,
+        D2D1::RectF(rLeft + 16.0f, y + 12.0f, rLeft + halfW - 16.0f, y + 36.0f), pal.textPrimary);
+
+    std::uint64_t zAlpha = 0, zNum = 0, zCtrl = 0, zNav = 0, zSpace = agg.keyCounts[VK_SPACE];
+    for (int vk = 'A'; vk <= 'Z'; ++vk) zAlpha += agg.keyCounts[static_cast<size_t>(vk)];
+    for (int vk = '0'; vk <= '9'; ++vk) zNum += agg.keyCounts[static_cast<size_t>(vk)];
+    for (int vk : {VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_MENU, VK_LMENU, VK_RMENU, VK_RETURN, VK_BACK, VK_TAB, VK_ESCAPE})
+        zCtrl += agg.keyCounts[static_cast<size_t>(vk)];
+    for (int vk : {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_DELETE})
+        zNav += agg.keyCounts[static_cast<size_t>(vk)];
+
+    const std::uint64_t zTotal = std::max<std::uint64_t>(1, zAlpha + zNum + zCtrl + zNav + zSpace);
+    const std::array<ScItem, 5> znItems = {{
+        {zh ? L"字母输入区" : L"Letters (A-Z)", zAlpha, Rgba(59, 130, 246)},
+        {zh ? L"控制与编辑" : L"Modifiers/Edit", zCtrl, Rgba(245, 158, 11)},
+        {zh ? L"空格键" : L"Spacebar", zSpace, Rgba(239, 68, 68)},
+        {zh ? L"数字键区" : L"Digits (0-9)", zNum, Rgba(16, 185, 129)},
+        {zh ? L"方向与导航" : L"Navigation", zNav, Rgba(168, 85, 247)}
+    }};
+    for (size_t i = 0; i < znItems.size(); ++i)
+    {
+        const float ry = y + 46.0f + static_cast<float>(i) * 30.0f;
+        DrawTextBox(s, znItems[i].name, s->fmtSmall, D2D1::RectF(rLeft + 16.0f, ry, rLeft + 114.0f, ry + 22.0f), pal.textPrimary);
+        const float bl = rLeft + 116.0f;
+        const float bw = std::max(40.0f, halfW - 182.0f);
+        const float frac = static_cast<float>(znItems[i].val) / static_cast<float>(zTotal);
+        FillRoundRect(s, D2D1::RectF(bl, ry + 6.0f, bl + bw, ry + 15.0f), 4.5f, pal.segmentBg);
+        if (znItems[i].val > 0) FillRoundRect(s, D2D1::RectF(bl, ry + 6.0f, bl + std::max(6.0f, bw * frac), ry + 15.0f), 4.5f, znItems[i].col);
+        const int pct = static_cast<int>(std::lround(100.0 * static_cast<double>(znItems[i].val) / static_cast<double>(zTotal)));
+        DrawTextBox(s, std::to_wstring(pct) + L"%", s->fmtSmall, D2D1::RectF(bl + bw + 8.0f, ry, rLeft + halfW - 12.0f, ry + 22.0f), pal.textSecondary);
+    }
+    y += splitH + 16.0f;
+
+    // 6. 7-Day Daily Trend Card
+    const float trH = 180.0f;
     const D2D1_RECT_F trCard = D2D1::RectF(left, y, left + width, y + trH);
     FillRoundRect(s, trCard, kCardRadius, pal.cardBg);
     StrokeRoundRect(s, trCard, kCardRadius, pal.cardBorder, 1.0f);
     DrawTextBox(s, zh ? L"近 7 天按键趋势" : L"7-Day Keystroke Trend", s->fmtRowTitle,
         D2D1::RectF(left + 18.0f, y + 12.0f, left + 260.0f, y + 36.0f), pal.textPrimary);
 
-    const auto& recent = s->stats.recentDays;
-    const size_t nDays = std::min<size_t>(7, recent.size());
-    const size_t startIdx = recent.size() > nDays ? (recent.size() - nDays) : 0;
+    const size_t nDays = std::min<size_t>(7, recentAll.size());
+    const size_t startIdx = recentAll.size() > nDays ? (recentAll.size() - nDays) : 0;
     std::uint64_t maxBar = 1;
-    for (size_t i = startIdx; i < recent.size(); ++i) maxBar = std::max(maxBar, recent[i].keystrokes);
+    for (size_t i = startIdx; i < recentAll.size(); ++i) maxBar = std::max(maxBar, recentAll[i].keystrokes);
 
     const float chartL = left + 24.0f;
     const float chartR = left + width - 24.0f;
     const float chartTop = y + 48.0f;
-    const float chartBot = y + trH - 30.0f;
+    const float chartBot = y + trH - 28.0f;
     const float chartH = chartBot - chartTop;
 
-    // Subtle horizontal gridlines
     s->brush->SetColor(pal.hairline);
     for (int g = 0; g <= 2; ++g)
     {
@@ -973,14 +1258,13 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
         const float barW = std::min(44.0f, slotW * 0.46f);
         for (size_t i = 0; i < nDays; ++i)
         {
-            const auto& d = recent[startIdx + i];
+            const auto& d = recentAll[startIdx + i];
             const float cx = chartL + (static_cast<float>(i) + 0.5f) * slotW;
             const float frac = static_cast<float>(d.keystrokes) / static_cast<float>(maxBar);
             const float bh = std::max(4.0f, frac * (chartH - 18.0f));
             const D2D1_RECT_F br = D2D1::RectF(cx - barW * 0.5f, chartBot - bh, cx + barW * 0.5f, chartBot);
             const bool isToday = (i == nDays - 1);
             FillRoundRect(s, br, 5.0f, isToday ? pal.accent : Rgba(59, 130, 246, s->vm.darkMode ? 0.42f : 0.32f));
-
             if (d.keystrokes > 0)
             {
                 DrawTextBox(s, FormatComma(d.keystrokes), s->fmtCenter,
@@ -988,19 +1272,62 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
                     isToday ? pal.accentText : pal.textSecondary);
             }
             std::wstring dateLabel;
-            if (d.date.size() >= 10)
-            {
-                dateLabel.assign(d.date.begin() + 5, d.date.end());
-            }
+            if (d.date.size() >= 10) dateLabel.assign(d.date.begin() + 5, d.date.end());
             DrawTextBox(s, dateLabel, s->fmtCenter,
                 D2D1::RectF(cx - slotW * 0.5f, chartBot + 4.0f, cx + slotW * 0.5f, chartBot + 22.0f),
                 isToday ? pal.textPrimary : pal.textMuted);
         }
     }
-    y += trH + 18.0f;
+    y += trH + 16.0f;
 
-    // Top Foreground Apps Focus Time Card (zero-polling SetWinEventHook)
-    std::vector<std::pair<std::string, std::uint64_t>> topApps(today.appFocusSeconds.begin(), today.appFocusSeconds.end());
+    // 6.5. Mouse Click Screen Spatial Heatmap (64x36 grid)
+    const float cgH = 220.0f;
+    const D2D1_RECT_F cgCard = D2D1::RectF(left, y, left + width, y + cgH);
+    FillRoundRect(s, cgCard, kCardRadius, pal.cardBg);
+    StrokeRoundRect(s, cgCard, kCardRadius, pal.cardBorder, 1.0f);
+    DrawTextBox(s, zh ? L"鼠标屏幕点击空间热力图 (64×36)" : L"Screen Click Spatial Heatmap (64×36)", s->fmtRowTitle,
+        D2D1::RectF(left + 18.0f, y + 12.0f, left + 360.0f, y + 36.0f), pal.textPrimary);
+
+    std::uint32_t maxClickCell = 0;
+    for (std::uint32_t v : agg.clickGrid) maxClickCell = std::max(maxClickCell, v);
+    const float mapH = cgH - 60.0f;
+    const float mapW = std::min(width - 36.0f, mapH * (16.0f / 9.0f));
+    const float mapL = left + (width - mapW) * 0.5f;
+    const float mapT = y + 44.0f;
+    const D2D1_RECT_F mapRect = D2D1::RectF(mapL, mapT, mapL + mapW, mapT + mapH);
+    FillRoundRect(s, mapRect, 8.0f, pal.segmentBg);
+    StrokeRoundRect(s, mapRect, 8.0f, pal.cardBorder, 1.0f);
+    if (maxClickCell == 0)
+    {
+        DrawTextBox(s, zh ? L"点击屏幕任意区域后将自动绘制空间热力分布（仅记录归一化网格，零截屏）" : L"Click anywhere on screen to build spatial click heatmap (grid counts only)",
+            s->fmtCenter, mapRect, pal.textMuted);
+    }
+    else
+    {
+        const float cw = mapW / static_cast<float>(llp::stats::DailyStats::kClickGridW);
+        const float ch = mapH / static_cast<float>(llp::stats::DailyStats::kClickGridH);
+        const double logMaxC = std::log1p(static_cast<double>(maxClickCell));
+        for (int gy = 0; gy < llp::stats::DailyStats::kClickGridH; ++gy)
+        {
+            for (int gx = 0; gx < llp::stats::DailyStats::kClickGridW; ++gx)
+            {
+                const std::uint32_t v = agg.clickGrid[static_cast<size_t>(gy * llp::stats::DailyStats::kClickGridW + gx)];
+                if (v == 0) continue;
+                const double ratio = std::log1p(static_cast<double>(v)) / logMaxC;
+                const float cx = mapL + (static_cast<float>(gx) + 0.5f) * cw;
+                const float cy = mapT + (static_cast<float>(gy) + 0.5f) * ch;
+                const float rad = std::max(3.0f, cw * (1.2f + static_cast<float>(ratio) * 1.4f));
+                D2D1_COLOR_F hc = HeatColor(ratio, s->vm.darkMode);
+                hc.a = static_cast<float>(0.35 + ratio * 0.60);
+                s->brush->SetColor(hc);
+                s->rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), s->brush);
+            }
+        }
+    }
+    y += cgH + 16.0f;
+
+    // 7. Top Foreground Apps (Focus Duration + Per-App Keystroke Output!)
+    std::vector<std::pair<std::string, std::uint64_t>> topApps(agg.appFocusSeconds.begin(), agg.appFocusSeconds.end());
     std::sort(topApps.begin(), topApps.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
     if (topApps.size() > 6) topApps.resize(6);
 
@@ -1008,21 +1335,17 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
     const D2D1_RECT_F appsCard = D2D1::RectF(left, y, left + width, y + appsH);
     FillRoundRect(s, appsCard, kCardRadius, pal.cardBg);
     StrokeRoundRect(s, appsCard, kCardRadius, pal.cardBorder, 1.0f);
-    DrawTextBox(s, zh ? L"应用前台专注时长排行" : L"Foreground App Focus Time", s->fmtRowTitle,
-        D2D1::RectF(left + 18.0f, y + 12.0f, left + 300.0f, y + 36.0f), pal.textPrimary);
+    DrawTextBox(s, zh ? L"应用前台专注时长与输入产出" : L"Foreground App Focus & Output", s->fmtRowTitle,
+        D2D1::RectF(left + 18.0f, y + 12.0f, left + 340.0f, y + 36.0f), pal.textPrimary);
 
     if (topApps.empty())
     {
-        DrawTextBox(s, zh ? L"切换使用其他窗口后将自动统计各应用前台活跃时长（仅记录进程名，不记窗口标题）" : L"Switch between apps to record active focus time (process name only, never titles)",
+        DrawTextBox(s, zh ? L"切换使用其他窗口后将自动统计各应用专注时长与按键产出（仅记进程名，不记窗口标题）" : L"Switch between apps to record focus time & keystrokes (process name only)",
             s->fmtSmall, D2D1::RectF(left + 18.0f, y + 42.0f, left + width - 18.0f, y + 72.0f), pal.textMuted);
     }
     else
     {
         const std::uint64_t maxSec = std::max<std::uint64_t>(1, topApps[0].second);
-        std::uint64_t totalSec = 0;
-        for (const auto& kv : today.appFocusSeconds) totalSec += kv.second;
-        totalSec = std::max<std::uint64_t>(1, totalSec);
-
         const std::array<D2D1_COLOR_F, 6> barColors = {
             Rgba(59, 130, 246), Rgba(16, 185, 129), Rgba(245, 158, 11),
             Rgba(168, 85, 247), Rgba(14, 165, 233), Rgba(236, 72, 153)
@@ -1031,28 +1354,29 @@ void RenderInputStatsContent(StudioState* s, const Palette& pal, float left, flo
         {
             const float ry = y + 48.0f + static_cast<float>(i) * 32.0f;
             std::wstring appW(topApps[i].first.begin(), topApps[i].first.end());
-            DrawTextBox(s, appW, s->fmtSmall, D2D1::RectF(left + 18.0f, ry, left + 150.0f, ry + 24.0f), pal.textPrimary);
+            DrawTextBox(s, appW, s->fmtSmall, D2D1::RectF(left + 18.0f, ry, left + 148.0f, ry + 24.0f), pal.textPrimary);
 
-            const float barL = left + 156.0f;
-            const float barMaxW = std::max(80.0f, width - 290.0f);
+            const float barL = left + 154.0f;
+            const float barMaxW = std::max(80.0f, width - 340.0f);
             const float frac = static_cast<float>(topApps[i].second) / static_cast<float>(maxSec);
             FillRoundRect(s, D2D1::RectF(barL, ry + 7.0f, barL + barMaxW, ry + 17.0f), 5.0f, pal.segmentBg);
             FillRoundRect(s, D2D1::RectF(barL, ry + 7.0f, barL + std::max(8.0f, barMaxW * frac), ry + 17.0f), 5.0f, barColors[i % barColors.size()]);
 
-            const int pct = static_cast<int>(std::lround(100.0 * static_cast<double>(topApps[i].second) / static_cast<double>(totalSec)));
-            const std::wstring dur = FormatFocusDuration(topApps[i].second, zh) + L" (" + std::to_wstring(pct) + L"%)";
+            const std::uint64_t appKeys = agg.appKeystrokes.count(topApps[i].first) ? agg.appKeystrokes.at(topApps[i].first) : 0;
+            std::wstring dur = FormatFocusDuration(topApps[i].second, zh);
+            if (appKeys > 0) dur += L" · " + FormatComma(appKeys) + (zh ? L" 键" : L"k");
             DrawTextBox(s, dur, s->fmtSmall, D2D1::RectF(barL + barMaxW + 12.0f, ry, left + width - 14.0f, ry + 24.0f), pal.textSecondary);
         }
     }
-    y += appsH + 18.0f;
+    y += appsH + 16.0f;
 
-    // Privacy & Tracking controls below the dashboard
+    // 8. Privacy & Tracking controls below the dashboard
     CardBuilder cb{s, pal, left, width, y};
     cb.SectionLabel(zh ? L"隐私与记录控制" : L"PRIVACY & TRACKING");
     cb.BeginCard(120.0f);
     cb.ToggleRow("enableInputStats", y, 60.0f,
         zh ? L"启用本地键鼠统计" : L"Enable local keyboard & mouse stats",
-        zh ? L"仅本地聚合计数，绝不记录输入文本、按键顺序或剪贴板" : L"Raw Input aggregate counts only; never logs text or key sequences",
+        zh ? L"纯本地聚合计数，绝不记录输入文本、按键顺序或窗口标题" : L"Local aggregate counts only; never logs text, sequences, or titles",
         s->vm.enableInputStats);
     cb.ActionRow("clearInputStats", y + 60.0f, 60.0f,
         zh ? L"清空历史统计数据" : L"Clear recorded statistics",
@@ -1319,10 +1643,10 @@ void PaintStudio(StudioState* s)
             zh ? L"启用聚焦栏即时计算器" : L"Enable inline Spotlight calculator",
             zh ? L"输入 128*36、(1920-740)/2 或 0xff 实时出结果，按 Enter 复制" : L"Evaluate 128*36, (1920-740)/2, or 0xff inline; Enter copies result",
             s->vm.enableInlineCalculator);
-        cb.ActionRow("openHotwordsFile", y + 120.0f, 60.0f,
-            zh ? L"自定义增删热词 (hotwords.json)" : L"Customize hotwords (hotwords.json)",
-            zh ? L"支持自定义任意触发词，绑定命令行、网页模板 {q} 或本地路径" : L"Add custom triggers for commands, {q} web templates, or local paths",
-            zh ? L"编辑配置" : L"Edit JSON", CardBuilder::ButtonStyle::Primary, 118.0f);
+        cb.ActionRow("addHotwordDialog", y + 120.0f, 60.0f,
+            zh ? L"新增自定义热词指令" : L"Add custom hotword",
+            zh ? L"可视化添加任意触发词，绑定命令、网页模板 {q} 或本地路径（免手改 JSON）" : L"Visually add a trigger bound to a command, {q} URL, or local path",
+            zh ? L"+ 新增热词" : L"+ Add Hotword", CardBuilder::ButtonStyle::Primary, 118.0f);
         cb.ActionRow("reloadHotwords", y + 180.0f, 60.0f,
             zh ? L"保存配置后立即生效" : L"Reload hotwords from disk",
             zh ? L"修改并保存 hotwords.json 后点击此处立即刷新热词列表" : L"Reload hotwords.json immediately after editing",
@@ -1338,9 +1662,16 @@ void PaintStudio(StudioState* s)
             for (size_t i = 0; i < s->vm.hotwords.size(); ++i)
             {
                 const auto& hw = s->vm.hotwords[i];
+                const float rTop = y + static_cast<float>(i) * rowH;
                 const std::wstring title = L">" + hw.trigger + L"   " + hw.title;
                 const std::wstring desc = hw.target;
-                cb.ToggleRow("hw_" + std::to_string(i), y + static_cast<float>(i) * rowH, rowH, title, desc, hw.enabled);
+                cb.ToggleRow("hw_" + std::to_string(i), rTop, rowH, title, desc, hw.enabled);
+                // Inline Delete '×' pill to the left of the toggle switch
+                const D2D1_RECT_F delR = D2D1::RectF(colLeft + colW - 96.0f, rTop + (rowH - 26.0f) * 0.5f, colLeft + colW - 70.0f, rTop + (rowH + 26.0f) * 0.5f);
+                const bool delHov = (s->hoveredKind == HitKind::Button && s->hoveredId == "hwdel_" + std::to_string(i));
+                FillRoundRect(s, delR, 6.0f, delHov ? pal.dangerSoft : pal.segmentBg);
+                DrawTextBox(s, L"×", s->fmtControl, delR, delHov ? pal.danger : pal.textMuted);
+                s->hitZones.push_back({HitKind::Button, "hwdel_" + std::to_string(i), static_cast<int>(i), delR, 0, 0, L"", 0});
             }
             cb.EndCard(totalH);
         }
@@ -1469,6 +1800,186 @@ void UpdateSliderFromX(StudioState* s, float dipX, bool previewOnly)
     else if (s->activeSliderId == "wheelSensitivity") { s->vm.wheelSensitivity = std::clamp(val / 100.0, 0.5, 2.5); }
 
     CommitSettings(s, previewOnly);
+}
+
+bool ShowAddHotwordDialog(HWND owner, bool zh, llp::hotwords::HotwordEntry& outEntry)
+{
+    struct DlgState
+    {
+        HWND editTrigger = nullptr;
+        HWND editTitle = nullptr;
+        HWND comboKind = nullptr;
+        HWND editTarget = nullptr;
+        bool accepted = false;
+        llp::hotwords::HotwordEntry result;
+    } ds;
+
+    static bool reg = false;
+    const wchar_t* cls = L"LightLaunchpadAddHotwordDialog";
+    if (!reg)
+    {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+            auto* d = reinterpret_cast<DlgState*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+            if (m == WM_NCCREATE)
+            {
+                SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+                return TRUE;
+            }
+            if (!d) return DefWindowProcW(h, m, w, l);
+            if (m == WM_COMMAND && LOWORD(w) == IDOK)
+            {
+                auto readEdit = [](HWND ed) {
+                    int n = GetWindowTextLengthW(ed);
+                    std::wstring s(static_cast<size_t>(std::max(0, n)), L'\0');
+                    if (n > 0) GetWindowTextW(ed, s.data(), n + 1);
+                    return s;
+                };
+                d->result.trigger = readEdit(d->editTrigger);
+                d->result.title = readEdit(d->editTitle);
+                d->result.target = readEdit(d->editTarget);
+                const int k = static_cast<int>(SendMessageW(d->comboKind, CB_GETCURSEL, 0, 0));
+                d->result.kind = (k == 0) ? llp::hotwords::ActionKind::Command
+                    : (k == 1 ? llp::hotwords::ActionKind::Url : llp::hotwords::ActionKind::Path);
+                d->result.enabled = true;
+                if (!d->result.trigger.empty() && !d->result.target.empty())
+                {
+                    d->accepted = true;
+                    DestroyWindow(h);
+                }
+                return 0;
+            }
+            if (m == WM_COMMAND && LOWORD(w) == IDCANCEL) { DestroyWindow(h); return 0; }
+            if (m == WM_CLOSE) { DestroyWindow(h); return 0; }
+            return DefWindowProcW(h, m, w, l);
+        };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = cls;
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+
+    RECT rc{};
+    GetWindowRect(owner, &rc);
+    const int w = 440, h = 290;
+    const int x = rc.left + ((rc.right - rc.left) - w) / 2;
+    const int y = rc.top + ((rc.bottom - rc.top) - h) / 2;
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, cls, zh ? L"新增自定义热词" : L"Add Custom Hotword",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, w, h, owner, nullptr, GetModuleHandleW(nullptr), &ds);
+    if (!dlg) return false;
+
+    HFONT font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+    auto addLbl = [&](const wchar_t* t, int cy) {
+        HWND c = CreateWindowW(L"STATIC", t, WS_CHILD | WS_VISIBLE, 20, cy, 100, 24, dlg, nullptr, nullptr, nullptr);
+        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    };
+    addLbl(zh ? L"触发词:" : L"Trigger:", 20);
+    ds.editTrigger = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 125, 18, 285, 26, dlg, nullptr, nullptr, nullptr);
+    addLbl(zh ? L"显示标题:" : L"Title:", 60);
+    ds.editTitle = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 125, 58, 285, 26, dlg, nullptr, nullptr, nullptr);
+    addLbl(zh ? L"动作类型:" : L"Type:", 100);
+    ds.comboKind = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 125, 98, 285, 120, dlg, nullptr, nullptr, nullptr);
+    SendMessageW(ds.comboKind, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"命令行 / 脚本 (Command)" : L"Shell Command"));
+    SendMessageW(ds.comboKind, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"网页模板 (URL, 支持 {q})" : L"Web URL (supports {q})"));
+    SendMessageW(ds.comboKind, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"打开本地路径 (Path)" : L"Open Local Path"));
+    SendMessageW(ds.comboKind, CB_SETCURSEL, 0, 0);
+    addLbl(zh ? L"执行目标:" : L"Target:", 140);
+    ds.editTarget = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 125, 138, 285, 26, dlg, nullptr, nullptr, nullptr);
+
+    HWND okBtn = CreateWindowW(L"BUTTON", zh ? L"保存热词" : L"Save", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 220, 196, 90, 32, dlg, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
+    HWND cancelBtn = CreateWindowW(L"BUTTON", zh ? L"取消" : L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 320, 196, 90, 32, dlg, reinterpret_cast<HMENU>(IDCANCEL), nullptr, nullptr);
+    for (HWND c : {ds.editTrigger, ds.editTitle, ds.comboKind, ds.editTarget, okBtn, cancelBtn})
+        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+
+    EnableWindow(owner, FALSE);
+    SetFocus(ds.editTrigger);
+    MSG msg{};
+    while (IsWindow(dlg) && GetMessageW(&msg, nullptr, 0, 0))
+    {
+        if (!IsDialogMessageW(dlg, &msg))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+    DeleteObject(font);
+    if (ds.accepted) outEntry = ds.result;
+    return ds.accepted;
+}
+
+bool ExportStatsPosterPng(StudioState* s, std::wstring& outPath)
+{
+    if (!EnsureResources(s)) return false;
+    PWSTR desktop = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop)) || !desktop) return false;
+    const std::string dateStr = llp::stats::InputStatsStore::CurrentLocalDate();
+    std::wstring dateW(dateStr.begin(), dateStr.end());
+    outPath = std::wstring(desktop) + L"\\LightLaunchpad-Stats-" + dateW + L".png";
+    CoTaskMemFree(desktop);
+
+    const UINT w = 1040, h = 1020;
+    bool ok = false;
+    IWICImagingFactory* wic = nullptr;
+    IWICBitmap* bmp = nullptr;
+    ID2D1RenderTarget* wrt = nullptr;
+    ID2D1SolidColorBrush* wbr = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+        SUCCEEDED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp)))
+    {
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f);
+        if (SUCCEEDED(s->d2dFactory->CreateWicBitmapRenderTarget(bmp, props, &wrt)) &&
+            SUCCEEDED(wrt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &wbr)))
+        {
+            wrt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            auto* prevRt = s->rt;
+            auto* prevBr = s->brush;
+            s->rt = wrt;
+            s->brush = wbr;
+            const Palette pal = MakePalette(true);
+            const bool zh = IsChinese(s->vm.language);
+            wrt->BeginDraw();
+            wrt->Clear(pal.canvasBg);
+            DrawBrandBadge(s, 36.0f, 28.0f, 34.0f, pal);
+            DrawTextBox(s, zh ? L"LightLaunchpad · 键鼠效率战报" : L"LightLaunchpad · Input Analytics Report",
+                s->fmtPageTitle, D2D1::RectF(82.0f, 24.0f, 760.0f, 64.0f), pal.textPrimary);
+            DrawTextBox(s, dateW + L"  ·  lightlaunchpad.thomasthzh.top", s->fmtSmall,
+                D2D1::RectF(720.0f, 32.0f, 1004.0f, 56.0f), pal.textMuted);
+            float py = 80.0f;
+            RenderInputStatsContent(s, pal, 36.0f, 968.0f, py, zh);
+            wrt->EndDraw();
+            s->rt = prevRt;
+            s->brush = prevBr;
+
+            IWICStream* stream = nullptr;
+            IWICBitmapEncoder* enc = nullptr;
+            IWICBitmapFrameEncode* frame = nullptr;
+            if (SUCCEEDED(wic->CreateStream(&stream)) &&
+                SUCCEEDED(stream->InitializeFromFilename(outPath.c_str(), GENERIC_WRITE)) &&
+                SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) &&
+                SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+                SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) &&
+                SUCCEEDED(frame->Initialize(nullptr)) &&
+                SUCCEEDED(frame->SetSize(w, h)))
+            {
+                WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppPBGRA;
+                frame->SetPixelFormat(&fmt);
+                if (SUCCEEDED(frame->WriteSource(bmp, nullptr)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit()))
+                    ok = true;
+            }
+            SafeRelease(frame); SafeRelease(enc); SafeRelease(stream);
+        }
+    }
+    SafeRelease(wbr); SafeRelease(wrt); SafeRelease(bmp); SafeRelease(wic);
+    return ok;
 }
 
 void HandleClick(StudioState* s, float x, float y)
@@ -1633,6 +2144,37 @@ void HandleClick(StudioState* s, float x, float y)
                 {
                     s->statusIsError = false;
                     s->statusText = zh ? L"诊断报告已导出" : L"Diagnostics exported";
+                }
+            }
+            else if (hz.id == "exportStatsPoster")
+            {
+                std::wstring posterPath;
+                if (ExportStatsPosterPng(s, posterPath))
+                {
+                    s->statusIsError = false;
+                    s->statusText = zh ? L"战报已保存到桌面" : L"Poster saved to Desktop";
+                    const std::wstring arg = std::wstring(L"/select,\"") + posterPath + L"\"";
+                    ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+                }
+            }
+            else if (hz.id == "addHotwordDialog" && s->callbacks.addHotword)
+            {
+                llp::hotwords::HotwordEntry added;
+                if (ShowAddHotwordDialog(s->hwnd, zh, added) && s->callbacks.addHotword(added))
+                {
+                    if (s->callbacks.readState) s->vm = s->callbacks.readState();
+                    s->statusIsError = false;
+                    s->statusText = zh ? (L"已新增热词 >" + added.trigger) : (L"Added >" + added.trigger);
+                }
+            }
+            else if (hz.id.rfind("hwdel_", 0) == 0 && s->callbacks.removeHotword)
+            {
+                const size_t idx = static_cast<size_t>(std::stoul(hz.id.substr(6)));
+                if (s->callbacks.removeHotword(idx))
+                {
+                    if (s->callbacks.readState) s->vm = s->callbacks.readState();
+                    s->statusIsError = false;
+                    s->statusText = zh ? L"已删除热词" : L"Hotword removed";
                 }
             }
             else if (hz.id == "openHotwordsFile" && s->callbacks.openHotwordsFile)

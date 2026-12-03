@@ -308,6 +308,67 @@ std::wstring QueryForegroundProcessName()
     return name;
 }
 
+std::wstring RunOfflineWindowsOcr(const std::wstring& imagePath)
+{
+    if (imagePath.empty() || GetFileAttributesW(imagePath.c_str()) == INVALID_FILE_ATTRIBUTES) return L"";
+    std::wstring escaped = imagePath;
+    size_t pos = 0;
+    while ((pos = escaped.find(L'\'', pos)) != std::wstring::npos) { escaped.replace(pos, 1, L"''"); pos += 2; }
+
+    const std::wstring psScript =
+        L"[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+        L"Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+        L"$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime];"
+        L"$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime];"
+        L"$null=[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime];"
+        L"function Await($op,$t){$m=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0].MakeGenericMethod($t);$task=$m.Invoke($null,@($op));$task.Wait();$task.Result};"
+        L"$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('" + escaped + L"')) ([Windows.Storage.StorageFile]);"
+        L"$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]);"
+        L"$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]);"
+        L"$b=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]);"
+        L"$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages();"
+        L"if($e){$r=Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult]);Write-Output $r.Text}";
+
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE readPipe = nullptr, writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return L"";
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = writePipe;
+    si.hStdError = writePipe;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + psScript + L"\"";
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+
+    std::string outUtf8;
+    if (CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    {
+        CloseHandle(writePipe);
+        writePipe = nullptr;
+        char buf[1024];
+        DWORD read = 0;
+        while (ReadFile(readPipe, buf, sizeof(buf), &read, nullptr) && read > 0)
+        {
+            outUtf8.append(buf, buf + read);
+            if (outUtf8.size() > 65536) break;
+        }
+        WaitForSingleObject(pi.hProcess, 4500);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    if (writePipe) CloseHandle(writePipe);
+    CloseHandle(readPipe);
+
+    std::wstring text = Trim(llp::persistence::Utf8ToWide(outUtf8));
+    if (text.find(L"Exception") != std::wstring::npos && text.find(L"At line:") != std::wstring::npos) return L"";
+    return text;
+}
+
 std::string ClipKindToString(ClipKind kind)
 {
     switch (kind)
@@ -535,6 +596,24 @@ bool ClipboardStore::TogglePin(const std::wstring& id)
     return false;
 }
 
+bool ClipboardStore::UpdateOcrText(const std::wstring& id, const std::wstring& ocrText)
+{
+    for (auto& item : items_)
+    {
+        if (item.id == id)
+        {
+            item.ocrText = Trim(ocrText);
+            if (!item.ocrText.empty() && item.kind == ClipKind::Image)
+            {
+                item.text = item.ocrText;
+                item.preview = L"[OCR] " + MakePreview(item.ocrText);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ClipboardStore::RemoveItem(const std::wstring& id)
 {
     for (auto it = items_.begin(); it != items_.end(); ++it)
@@ -574,7 +653,8 @@ std::vector<ClipItem> ClipboardStore::Query(const std::wstring& search, FilterTa
             const bool matchText = ToLower(item.text).find(q) != std::wstring::npos;
             const bool matchApp = ToLower(item.sourceApp).find(q) != std::wstring::npos;
             const bool matchPrev = ToLower(item.preview).find(q) != std::wstring::npos;
-            if (!matchText && !matchApp && !matchPrev) continue;
+            const bool matchOcr = ToLower(item.ocrText).find(q) != std::wstring::npos;
+            if (!matchText && !matchApp && !matchPrev && !matchOcr) continue;
         }
         out.push_back(item);
     }
@@ -598,6 +678,7 @@ bool ClipboardStore::LoadFromFile(const std::wstring& jsonPath)
             item.kind = ClipKindFromString(e.value("Kind", std::string{"text"}));
             item.text = llp::persistence::Utf8ToWide(e.value("Text", std::string{}));
             item.preview = llp::persistence::Utf8ToWide(e.value("Preview", std::string{}));
+            item.ocrText = llp::persistence::Utf8ToWide(e.value("OcrText", std::string{}));
             item.imagePath = llp::persistence::Utf8ToWide(e.value("ImagePath", std::string{}));
             item.sourceApp = llp::persistence::Utf8ToWide(e.value("SourceApp", std::string{}));
             item.timestampMs = e.value("TimestampMs", std::uint64_t{0});
@@ -641,6 +722,7 @@ bool ClipboardStore::SaveToFile(const std::wstring& jsonPath) const
             {"Kind", ClipKindToString(item.kind)},
             {"Text", llp::persistence::WideToUtf8(item.text)},
             {"Preview", llp::persistence::WideToUtf8(item.preview)},
+            {"OcrText", llp::persistence::WideToUtf8(item.ocrText)},
             {"ImagePath", llp::persistence::WideToUtf8(item.imagePath)},
             {"FilePaths", files},
             {"SourceApp", llp::persistence::WideToUtf8(item.sourceApp)},
