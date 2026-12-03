@@ -1,5 +1,8 @@
 (() => {
   const DURATION = 22.0;
+  const VW = 1280;
+  const VH = 720;
+
   const CHAPTERS = [
     { id: 0, start: 0.0,  end: 3.2,  label: '01 · Alt+D 唤醒' },
     { id: 1, start: 3.2,  end: 6.6,  label: '02 · 液态聚焦与微工具' },
@@ -17,7 +20,7 @@
   const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
   const easeInOutCubic = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const easeOutBack = t => {
-    const c1 = 1.45, c3 = c1 + 1;
+    const c1 = 1.35, c3 = c1 + 1;
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
   };
 
@@ -32,7 +35,6 @@
     ctx.closePath();
   }
 
-  // Synthesized cinematic Web Audio foley (sub-bass impact, glass shimmer, mechanical clicks, finale chord)
   class FoleyEngine {
     constructor() {
       this.ctx = null;
@@ -110,78 +112,75 @@
     }
   }
 
-  // Deep cinema atmospheric backdrop with subtle volumetric aurora (cached offscreen)
-  function createBackdrop(w, h) {
+  function createBackdrop() {
     const off = document.createElement('canvas');
-    off.width = w; off.height = h;
+    off.width = VW;
+    off.height = VH;
     const c = off.getContext('2d');
 
-    const sky = c.createLinearGradient(0, 0, w * 0.9, h);
+    const sky = c.createLinearGradient(0, 0, VW * 0.9, VH);
     sky.addColorStop(0, '#04070e');
     sky.addColorStop(0.42, '#0a1428');
     sky.addColorStop(0.78, '#101d3a');
     sky.addColorStop(1, '#050811');
     c.fillStyle = sky;
-    c.fillRect(0, 0, w, h);
+    c.fillRect(0, 0, VW, VH);
 
-    const glow1 = c.createRadialGradient(w * 0.22, h * 0.20, 10, w * 0.22, h * 0.20, w * 0.52);
+    const glow1 = c.createRadialGradient(280, 140, 10, 280, 140, 660);
     glow1.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
     glow1.addColorStop(0.5, 'rgba(37, 99, 235, 0.09)');
     glow1.addColorStop(1, 'rgba(0, 0, 0, 0)');
     c.fillStyle = glow1;
-    c.fillRect(0, 0, w, h);
+    c.fillRect(0, 0, VW, VH);
 
-    const glow2 = c.createRadialGradient(w * 0.80, h * 0.72, 10, w * 0.80, h * 0.72, w * 0.48);
+    const glow2 = c.createRadialGradient(1020, 520, 10, 1020, 520, 620);
     glow2.addColorStop(0, 'rgba(139, 92, 246, 0.20)');
     glow2.addColorStop(0.55, 'rgba(16, 185, 129, 0.07)');
     glow2.addColorStop(1, 'rgba(0, 0, 0, 0)');
     c.fillStyle = glow2;
-    c.fillRect(0, 0, w, h);
+    c.fillRect(0, 0, VW, VH);
 
-    // Subtle precision perspective grid lines
     c.strokeStyle = 'rgba(148, 163, 184, 0.045)';
     c.lineWidth = 1;
-    for (let x = 0; x < w; x += Math.round(w / 16)) {
-      c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke();
+    for (let x = 0; x <= VW; x += 80) {
+      c.beginPath(); c.moveTo(x, 0); c.lineTo(x, VH); c.stroke();
     }
-    for (let y = 0; y < h; y += Math.round(h / 9)) {
-      c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
+    for (let y = 0; y <= VH; y += 80) {
+      c.beginPath(); c.moveTo(0, y); c.lineTo(VW, y); c.stroke();
     }
     return off;
   }
 
-  // Anamorphic horizontal cinema lens flare
-  function drawAnamorphicFlare(ctx, W, H, cx, cy, intensity, tint = '56, 189, 248') {
+  function drawAnamorphicFlare(ctx, cx, cy, intensity, tint = '56, 189, 248') {
     if (intensity <= 0.01) return;
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    const streak = ctx.createLinearGradient(0, cy, W, cy);
+    const streak = ctx.createLinearGradient(0, cy, VW, cy);
     streak.addColorStop(0, `rgba(${tint}, 0)`);
-    streak.addColorStop(clamp(cx / W - 0.28, 0, 1), `rgba(${tint}, ${(0.18 * intensity).toFixed(3)})`);
-    streak.addColorStop(clamp(cx / W, 0, 1), `rgba(255, 255, 255, ${(0.72 * intensity).toFixed(3)})`);
-    streak.addColorStop(clamp(cx / W + 0.28, 0, 1), `rgba(${tint}, ${(0.18 * intensity).toFixed(3)})`);
+    streak.addColorStop(clamp(cx / VW - 0.28, 0, 1), `rgba(${tint}, ${(0.18 * intensity).toFixed(3)})`);
+    streak.addColorStop(clamp(cx / VW, 0, 1), `rgba(255, 255, 255, ${(0.72 * intensity).toFixed(3)})`);
+    streak.addColorStop(clamp(cx / VW + 0.28, 0, 1), `rgba(${tint}, ${(0.18 * intensity).toFixed(3)})`);
     streak.addColorStop(1, `rgba(${tint}, 0)`);
     ctx.fillStyle = streak;
-    ctx.fillRect(0, cy - 2.2 * intensity, W, 4.4 * intensity);
+    ctx.fillRect(0, cy - 2.4 * intensity, VW, 4.8 * intensity);
 
-    const halo = ctx.createRadialGradient(cx, cy, 2, cx, cy, W * 0.26);
+    const halo = ctx.createRadialGradient(cx, cy, 2, cx, cy, 340);
     halo.addColorStop(0, `rgba(255, 255, 255, ${(0.52 * intensity).toFixed(3)})`);
     halo.addColorStop(0.22, `rgba(${tint}, ${(0.28 * intensity).toFixed(3)})`);
     halo.addColorStop(1, `rgba(${tint}, 0)`);
     ctx.fillStyle = halo;
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, VW, VH);
     ctx.restore();
   }
 
-  // Floating cinema bokeh particles
-  function drawBokehField(ctx, W, H, t, alpha = 1) {
+  function drawBokehField(ctx, t, alpha = 1) {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
     for (let i = 0; i < 16; i++) {
       const seed = i * 73.13;
-      const x = ((Math.sin(seed) * 0.5 + 0.5) * W + Math.sin(t * 0.45 + i) * 24 + W) % W;
-      const y = ((Math.cos(seed * 1.7) * 0.5 + 0.5) * H - t * (8 + (i % 5) * 4) + H * 4) % H;
-      const r = (i % 4 === 0) ? W * 0.018 : W * 0.0045;
+      const x = ((Math.sin(seed) * 0.5 + 0.5) * VW + Math.sin(t * 0.45 + i) * 24 + VW) % VW;
+      const y = ((Math.cos(seed * 1.7) * 0.5 + 0.5) * VH - t * (8 + (i % 5) * 4) + VH * 4) % VH;
+      const r = (i % 4 === 0) ? 24 : 6;
       const a = ((i % 4 === 0) ? 0.09 : 0.26) * alpha * (0.65 + 0.35 * Math.sin(t * 2.1 + i));
       const col = i % 3 === 0 ? `rgba(56,189,248,${a.toFixed(3)})`
         : (i % 3 === 1 ? `rgba(167,139,250,${a.toFixed(3)})` : `rgba(255,255,255,${a.toFixed(3)})`);
@@ -196,35 +195,30 @@
     ctx.restore();
   }
 
-  // Liquid Glass panel with specular sweep & dual-angle rim
   function drawLiquidGlassPanel(ctx, x, y, w, h, r, sweepProgress = -1, accent = '56, 189, 248') {
     ctx.save();
-    // Deep contact shadow
     ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
-    ctx.shadowBlur = 46;
-    ctx.shadowOffsetY = 22;
+    ctx.shadowBlur = 42;
+    ctx.shadowOffsetY = 20;
     rrect(ctx, x, y, w, h, r);
     const fill = ctx.createLinearGradient(x, y, x + w, y + h);
-    fill.addColorStop(0, 'rgba(26, 36, 56, 0.80)');
-    fill.addColorStop(0.5, 'rgba(15, 22, 36, 0.86)');
-    fill.addColorStop(1, 'rgba(11, 16, 28, 0.90)');
+    fill.addColorStop(0, 'rgba(26, 36, 56, 0.84)');
+    fill.addColorStop(0.5, 'rgba(15, 22, 36, 0.90)');
+    fill.addColorStop(1, 'rgba(11, 16, 28, 0.94)');
     ctx.fillStyle = fill;
     ctx.fill();
     ctx.shadowColor = 'transparent';
 
-    // Clip inner meniscus & moving light sweep
     ctx.save();
     rrect(ctx, x, y, w, h, r);
     ctx.clip();
 
-    // Top-left meniscus highlight
     const men = ctx.createLinearGradient(x, y, x, y + h * 0.42);
     men.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
     men.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = men;
     ctx.fillRect(x, y, w, h * 0.42);
 
-    // Diagonal specular sweep beam
     if (sweepProgress >= 0 && sweepProgress <= 1) {
       const sx = lerp(x - w * 0.4, x + w * 1.4, sweepProgress);
       const beam = ctx.createLinearGradient(sx - w * 0.18, y, sx + w * 0.18, y + h);
@@ -236,10 +230,9 @@
     }
     ctx.restore();
 
-    // Dual-angle Liquid Glass rim
     const rim = ctx.createLinearGradient(x, y, x + w, y + h);
     rim.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
-    rim.addColorStop(0.32, `rgba(${accent}, 0.55)`);
+    rim.addColorStop(0.32, `rgba(${accent}, 0.58)`);
     rim.addColorStop(0.68, 'rgba(255, 255, 255, 0.14)');
     rim.addColorStop(1, 'rgba(167, 139, 250, 0.58)');
     rrect(ctx, x + 0.75, y + 0.75, w - 1.5, h - 1.5, r);
@@ -249,72 +242,42 @@
     ctx.restore();
   }
 
-  // 2-A Brand Emblem with glass refraction
-  function drawEmblem2A(ctx, cx, cy, size, sweep) {
-    ctx.save();
-    const x = cx - size / 2, y = cy - size / 2, r = size * 0.24;
-    drawLiquidGlassPanel(ctx, x, y, size, size, r, sweep, '56, 189, 248');
-
-    const pad = size * 0.22;
-    const cell = (size - pad * 2 - size * 0.10) / 3;
-    const gap = size * 0.05;
-    for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 3; col++) {
-        const bx = x + pad + col * (cell + gap);
-        const by = y + pad + row * (cell + gap);
-        const isHeroTile = (row === 1 && col === 1) || (row === 0 && col === 2);
-        rrect(ctx, bx, by, cell, cell, cell * 0.28);
-        ctx.fillStyle = isHeroTile ? '#38BDF8' : 'rgba(226, 232, 240, 0.86)';
-        if (isHeroTile) {
-          ctx.shadowColor = 'rgba(56, 189, 248, 0.85)';
-          ctx.shadowBlur = 14;
-        }
-        ctx.fill();
-        ctx.shadowColor = 'transparent';
-      }
-    }
-    ctx.restore();
-  }
-
-  // Cinema Letterbox bars + vignette + editorial caption
-  function drawCinemaOverlay(ctx, W, H, eyebrow, title, alpha, pos = 'bottom') {
-    // Edge vignette
-    const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.28, W * 0.5, H * 0.5, W * 0.72);
+  function drawCinemaOverlay(ctx, eyebrow, title, alpha, pos = 'bottom') {
+    const vig = ctx.createRadialGradient(VW * 0.5, VH * 0.5, 360, VW * 0.5, VH * 0.5, 920);
     vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(2,4,9,0.58)');
+    vig.addColorStop(1, 'rgba(2,4,9,0.56)');
     ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, VW, VH);
 
-    // Subtle 2.39:1 cinema bars
-    const barH = Math.round(H * 0.062);
-    ctx.fillStyle = 'rgba(3, 5, 10, 0.88)';
-    ctx.fillRect(0, 0, W, barH);
-    ctx.fillRect(0, H - barH, W, barH);
+    const barH = 44;
+    ctx.fillStyle = 'rgba(3, 5, 10, 0.90)';
+    ctx.fillRect(0, 0, VW, barH);
+    ctx.fillRect(0, VH - barH, VW, barH);
 
-    if (alpha <= 0.01) return;
+    if (alpha <= 0.01 || !title) return;
     ctx.save();
     ctx.globalAlpha = clamp(alpha, 0, 1);
     ctx.textAlign = 'center';
-    const yBase = pos === 'top' ? H * 0.135 : H * 0.845;
-    ctx.font = `700 ${Math.round(W * 0.0105)}px "Segoe UI", sans-serif`;
+    ctx.textBaseline = 'middle';
+    const yBase = pos === 'top' ? 92 : 626;
+    ctx.font = '700 13px "Segoe UI", sans-serif';
     ctx.fillStyle = '#38BDF8';
-    ctx.fillText(eyebrow, W * 0.5, yBase - Math.round(W * 0.022));
+    ctx.fillText(eyebrow, VW * 0.5, yBase - 26);
 
-    ctx.font = `700 ${Math.round(W * 0.0235)}px "Microsoft YaHei UI", "Segoe UI", sans-serif`;
+    ctx.font = '700 29px "Microsoft YaHei UI", "Segoe UI", sans-serif';
     ctx.fillStyle = '#F8FAFC';
-    ctx.shadowColor = 'rgba(0,0,0,0.75)';
-    ctx.shadowBlur = 16;
-    ctx.fillText(title, W * 0.5, yBase);
+    ctx.shadowColor = 'rgba(0,0,0,0.82)';
+    ctx.shadowBlur = 18;
+    ctx.fillText(title, VW * 0.5, yBase + 4);
     ctx.restore();
   }
 
-  // Smooth white/blue cinema beat flash on shot cut
-  function drawCutFlash(ctx, W, H, lt) {
-    if (lt > 0.24) return;
-    const a = (1 - lt / 0.24) * 0.26;
+  function drawCutFlash(ctx, lt) {
+    if (lt > 0.22) return;
+    const a = (1 - lt / 0.22) * 0.22;
     ctx.save();
     ctx.fillStyle = `rgba(186, 230, 253, ${a.toFixed(3)})`;
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, VW, VH);
     ctx.restore();
   }
 
@@ -327,9 +290,11 @@
       this.t = 0;
       this.playing = true;
       this.lastTs = null;
-      this.backdrop = null;
-      this.W = 1280;
-      this.H = 720;
+      this.backdrop = createBackdrop();
+      this.logoReady = false;
+      this.logoImg = new Image();
+      this.logoImg.onload = () => { this.logoReady = true; };
+      this.logoImg.src = 'assets/logo.svg?v=1.14.1';
 
       this.resize();
       window.addEventListener('resize', () => this.resize());
@@ -340,11 +305,8 @@
     resize() {
       const rect = this.canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this.W = Math.max(640, Math.round(rect.width * dpr));
-      this.H = Math.max(360, Math.round(rect.height * dpr));
-      this.canvas.width = this.W;
-      this.canvas.height = this.H;
-      this.backdrop = createBackdrop(this.W, this.H);
+      this.canvas.width = Math.max(640, Math.round(rect.width * dpr));
+      this.canvas.height = Math.max(360, Math.round(rect.height * dpr));
     }
 
     bindUi() {
@@ -401,350 +363,390 @@
       chapters.forEach((b, i) => b.classList.toggle('is-active', i === activeIdx));
     }
 
+    // Draw the authentic official logo.svg inside a crisp specular hero aura
+    drawOfficialLogo(ctx, cx, cy, size, sweep = -1) {
+      ctx.save();
+      const glow = ctx.createRadialGradient(cx, cy, size * 0.12, cx, cy, size * 0.95);
+      glow.addColorStop(0, 'rgba(56, 189, 248, 0.36)');
+      glow.addColorStop(0.5, 'rgba(139, 92, 246, 0.16)');
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+
+      const x = cx - size * 0.5, y = cy - size * 0.5;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 38;
+      ctx.shadowOffsetY = 18;
+      if (this.logoReady) {
+        ctx.drawImage(this.logoImg, x, y, size, size);
+      } else {
+        drawLiquidGlassPanel(ctx, x, y, size, size, size * 0.24, sweep, '56, 189, 248');
+      }
+      ctx.shadowColor = 'transparent';
+
+      // Specular sweep across the authentic logo
+      if (sweep >= 0 && sweep <= 1) {
+        ctx.save();
+        rrect(ctx, x, y, size, size, size * 0.24);
+        ctx.clip();
+        const sx = lerp(x - size * 0.5, x + size * 1.5, sweep);
+        const beam = ctx.createLinearGradient(sx - 34, y, sx + 34, y + size);
+        beam.addColorStop(0, 'rgba(255,255,255,0)');
+        beam.addColorStop(0.5, 'rgba(255,255,255,0.34)');
+        beam.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = beam;
+        ctx.fillRect(x, y, size, size);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
     render(t) {
-      const ctx = this.ctx, W = this.W, H = this.H;
-      ctx.drawImage(this.backdrop, 0, 0);
+      const ctx = this.ctx;
+      const sx = this.canvas.width / VW;
+      const sy = this.canvas.height / VH;
+      ctx.setTransform(sx, 0, 0, sy, 0, 0);
+      ctx.drawImage(this.backdrop, 0, 0, VW, VH);
 
       if (t < 3.2) {
-        this.drawShot1Wake(ctx, W, H, t);
+        this.drawShot1Wake(ctx, t);
       } else if (t < 6.6) {
-        this.drawShot2SpotlightDev(ctx, W, H, t - 3.2);
+        this.drawShot2SpotlightDev(ctx, t - 3.2);
       } else if (t < 10.0) {
-        this.drawShot3ClipPin(ctx, W, H, t - 6.6);
+        this.drawShot3ClipPin(ctx, t - 6.6);
       } else if (t < 13.0) {
-        this.drawShot4ColorPicker(ctx, W, H, t - 10.0);
+        this.drawShot4ColorPicker(ctx, t - 10.0);
       } else if (t < 16.6) {
-        this.drawShot5PowerMontage(ctx, W, H, t - 13.0);
+        this.drawShot5PowerMontage(ctx, t - 13.0);
       } else if (t < 19.4) {
-        this.drawShot6Heatmap(ctx, W, H, t - 16.6);
+        this.drawShot6Heatmap(ctx, t - 16.6);
       } else {
-        this.drawShot7Finale(ctx, W, H, t - 19.4);
+        this.drawShot7Finale(ctx, t - 19.4);
       }
     }
 
     // SHOT 1: Volumetric Spotlight Beam + 3D Alt+D Keycap Impact + Shockwave
-    drawShot1Wake(ctx, W, H, lt) {
-      const dolly = lerp(1.0, 1.15, easeOutCubic(lt / 3.2));
+    drawShot1Wake(ctx, lt) {
+      const dolly = lerp(1.0, 1.12, easeOutCubic(lt / 3.2));
       const press = easeOutExpo(invLerp(1.22, 1.44, lt));
       const impact = invLerp(1.30, 2.35, lt);
-      const shake = (lt >= 1.30 && lt < 1.65) ? Math.sin(lt * 95) * (1 - (lt - 1.30) / 0.35) * W * 0.006 : 0;
+      const shake = (lt >= 1.30 && lt < 1.65) ? Math.sin(lt * 95) * (1 - (lt - 1.30) / 0.35) * 8 : 0;
 
       ctx.save();
-      ctx.translate(W * 0.5 + shake, H * 0.5 + shake * 0.5);
+      ctx.translate(VW * 0.5 + shake, VH * 0.5 + shake * 0.5);
       ctx.scale(dolly, dolly);
-      ctx.translate(-W * 0.5, -H * 0.5);
+      ctx.translate(-VW * 0.5, -VH * 0.5);
 
-      // Diagonal volumetric spotlight beam from top-left
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      const beam = ctx.createLinearGradient(W * 0.12, 0, W * 0.65, H * 0.85);
-      beam.addColorStop(0, 'rgba(56, 189, 248, 0.24)');
-      beam.addColorStop(0.55, 'rgba(99, 102, 241, 0.09)');
+      const beam = ctx.createLinearGradient(160, 0, 820, 620);
+      beam.addColorStop(0, 'rgba(56, 189, 248, 0.26)');
+      beam.addColorStop(0.55, 'rgba(99, 102, 241, 0.10)');
       beam.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.beginPath();
-      ctx.moveTo(W * 0.05, 0);
-      ctx.lineTo(W * 0.42, 0);
-      ctx.lineTo(W * 0.82, H);
-      ctx.lineTo(W * 0.26, H);
+      ctx.moveTo(64, 0); ctx.lineTo(540, 0); ctx.lineTo(1060, VH); ctx.lineTo(320, VH);
       ctx.closePath();
       ctx.fillStyle = beam;
       ctx.fill();
       ctx.restore();
 
-      drawBokehField(ctx, W, H, lt, 0.9);
+      drawBokehField(ctx, lt, 0.9);
 
-      // Double expanding liquid shockwaves on key press
       if (impact > 0) {
         for (let i = 0; i < 2; i++) {
           const p = clamp(impact * 1.25 - i * 0.16, 0, 1);
           if (p <= 0) continue;
-          const rad = lerp(W * 0.05, W * 0.46, easeOutExpo(p));
+          const rad = lerp(64, 560, easeOutExpo(p));
           ctx.save();
           ctx.strokeStyle = i === 0
             ? `rgba(56, 189, 248, ${((1 - p) * 0.85).toFixed(3)})`
             : `rgba(167, 139, 250, ${((1 - p) * 0.55).toFixed(3)})`;
           ctx.lineWidth = lerp(5, 1, p);
           ctx.beginPath();
-          ctx.arc(W * 0.5, H * 0.47, rad, 0, Math.PI * 2);
+          ctx.arc(VW * 0.5, 330, rad, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
       }
 
-      // 3D Hero Keycaps: Alt + D
       const drawKey = (kx, ky, kw, kh, label, downAmt) => {
         const dy = downAmt * 10;
         const depth = Math.max(4, 16 - downAmt * 10);
-        // Keycap base extrusion
         rrect(ctx, kx, ky + dy + depth, kw, kh, 18);
         ctx.fillStyle = '#070b14';
         ctx.fill();
-        // Keycap top metallic glass surface
         drawLiquidGlassPanel(ctx, kx, ky + dy, kw, kh, 18, invLerp(0.3, 1.3, lt), downAmt > 0.2 ? '56, 189, 248' : '148, 163, 184');
-        ctx.font = `700 ${Math.round(W * 0.028)}px "Segoe UI", sans-serif`;
+        ctx.font = '700 36px "Segoe UI", sans-serif';
         ctx.fillStyle = downAmt > 0.3 ? '#7DD3FC' : '#F8FAFC';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(label, kx + kw * 0.5, ky + dy + kh * 0.5);
       };
 
-      const kw = W * 0.135, kh = H * 0.19;
+      const kw = 172, kh = 136;
       const enter = easeOutBack(invLerp(0.12, 0.88, lt));
-      const yOff = lerp(45, 0, enter);
-      drawKey(W * 0.5 - kw - W * 0.028, H * 0.37 + yOff, kw, kh, 'Alt', press);
-      drawKey(W * 0.5 + W * 0.028, H * 0.37 + yOff, kw, kh, 'D', press);
+      const yOff = lerp(46, 0, enter);
+      drawKey(VW * 0.5 - kw - 36, 260 + yOff, kw, kh, 'Alt', press);
+      drawKey(VW * 0.5 + 36, 260 + yOff, kw, kh, 'D', press);
 
-      // Center "+" glyph
-      ctx.font = `700 ${Math.round(W * 0.024)}px "Segoe UI", sans-serif`;
+      ctx.font = '700 32px "Segoe UI", sans-serif';
       ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('+', W * 0.5, H * 0.465 + yOff);
+      ctx.fillText('+', VW * 0.5, 328 + yOff);
 
+      // Authentic official logo badge subtly floating above keycaps
+      this.drawOfficialLogo(ctx, VW * 0.5, 152 + yOff * 0.4, 72, invLerp(0.2, 1.4, lt));
       ctx.restore();
 
-      // Anamorphic lens flare burst at impact
       const flare = Math.sin(clamp(invLerp(1.26, 2.25, lt), 0, 1) * Math.PI);
-      drawAnamorphicFlare(ctx, W, H, W * 0.5, H * 0.47, flare * 1.15);
+      drawAnamorphicFlare(ctx, VW * 0.5, 330, flare * 1.15);
 
       const capAlpha = invLerp(0.25, 0.7, lt) * (1 - invLerp(2.75, 3.15, lt));
-      drawCinemaOverlay(ctx, W, H, 'LIGHTLAUNCHPAD V1.14 · NATIVE C++', '轻若无物 · 一键唤醒全局效率中枢', capAlpha, 'bottom');
+      drawCinemaOverlay(ctx, 'LIGHTLAUNCHPAD V1.14 · NATIVE C++', '轻若无物 · 一键唤醒全局效率中枢', capAlpha, 'bottom');
     }
 
     // SHOT 2: Hero Close-Up Liquid Glass Spotlight + Offline Dev Micro-Tools
-    drawShot2SpotlightDev(ctx, W, H, lt) {
-      const zoom = lerp(0.92, 1.07, easeOutCubic(lt / 3.4));
-      const panX = lerp(W * 0.03, -W * 0.02, easeInOutCubic(lt / 3.4));
+    drawShot2SpotlightDev(ctx, lt) {
+      const zoom = lerp(0.95, 1.05, easeOutCubic(lt / 3.4));
+      const panX = lerp(24, -18, easeInOutCubic(lt / 3.4));
 
       ctx.save();
-      ctx.translate(W * 0.5 + panX, H * 0.5);
+      ctx.translate(VW * 0.5 + panX, VH * 0.5);
       ctx.scale(zoom, zoom);
-      ctx.translate(-W * 0.5, -H * 0.5);
+      ctx.translate(-VW * 0.5, -VH * 0.5);
 
-      drawBokehField(ctx, W, H, lt + 3.2, 0.7);
+      drawBokehField(ctx, lt + 3.2, 0.7);
 
-      const pw = W * 0.58, ph = H * 0.44;
-      const px = (W - pw) * 0.5, py = (H - ph) * 0.46;
+      const pw = 760, ph = 340;
+      const px = (VW - pw) * 0.5, py = 148;
       const enter = easeOutBack(invLerp(0.0, 0.55, lt));
       ctx.globalAlpha = clamp(enter, 0, 1);
 
       drawLiquidGlassPanel(ctx, px, py, pw, ph, 24, invLerp(0.4, 2.8, lt), '56, 189, 248');
 
-      // Stage 1: =sha256 light  ->  Stage 2: 2048 mb to gb
       const phase2 = lt >= 1.75;
       const fullQuery = phase2 ? '2048 mb to gb' : '=sha256 light';
       const typeT = phase2 ? invLerp(1.75, 2.35, lt) : invLerp(0.25, 1.05, lt);
       const shownQuery = fullQuery.slice(0, Math.max(1, Math.round(fullQuery.length * typeT)));
 
-      // Search input bar
-      ctx.font = `600 ${Math.round(W * 0.022)}px "Consolas", "Segoe UI", monospace`;
+      ctx.font = '600 26px "Consolas", "Segoe UI", monospace';
       ctx.fillStyle = '#F8FAFC';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText('⌕  ' + shownQuery + (Math.floor(lt * 4) % 2 === 0 ? '|' : ''), px + 28, py + 44);
 
-      // Mode pill on right
-      rrect(ctx, px + pw - 138, py + 26, 112, 34, 17);
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.20)';
+      rrect(ctx, px + pw - 156, py + 26, 130, 34, 17);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
       ctx.fill();
-      ctx.font = `600 ${Math.round(W * 0.011)}px "Microsoft YaHei UI", sans-serif`;
+      ctx.font = '600 13px "Microsoft YaHei UI", sans-serif';
       ctx.fillStyle = '#7DD3FC';
       ctx.textAlign = 'center';
-      ctx.fillText(phase2 ? '实时单位换算' : '离线开发微工具', px + pw - 82, py + 43);
+      ctx.fillText(phase2 ? '实时单位换算' : '离线开发微工具', px + pw - 91, py + 43);
 
-      // Divider
       ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-      ctx.beginPath(); ctx.moveTo(px + 22, py + 76); ctx.lineTo(px + pw - 22, py + 76); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px + 22, py + 80); ctx.lineTo(px + pw - 22, py + 80); ctx.stroke();
 
-      // Highlighted inline result row
       const resAlpha = phase2 ? easeOutExpo(invLerp(2.15, 2.55, lt)) : easeOutExpo(invLerp(0.85, 1.25, lt));
       ctx.save();
       ctx.globalAlpha = resAlpha;
-      rrect(ctx, px + 18, py + 92, pw - 36, 76, 14);
+      rrect(ctx, px + 20, py + 96, pw - 40, 82, 14);
       ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
       ctx.fill();
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.45)';
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
-      ctx.font = `700 ${Math.round(W * 0.0165)}px "Consolas", monospace`;
+      ctx.font = '700 22px "Consolas", monospace';
       ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'left';
-      ctx.fillText(phase2 ? '2 GB  (2,048 MB)' : '6f4b6612125fb3a0daecd2799dfd6c9c...', px + 36, py + 120);
-      ctx.font = `500 ${Math.round(W * 0.011)}px "Microsoft YaHei UI", sans-serif`;
+      ctx.fillText(phase2 ? '2 GB  (2,048 MB)' : '6f4b6612125fb3a0daecd2799dfd6c9c...', px + 38, py + 125);
+      ctx.font = '500 14px "Microsoft YaHei UI", sans-serif';
       ctx.fillStyle = '#94A3B8';
-      ctx.fillText(phase2 ? '回车复制纯数值 · 支持 °C/°F、px/rem、0b/0x、=ts' : 'Windows CNG 原生瞬算 · 回车复制 · 还支持 =uuid / =b64 / =json', px + 36, py + 148);
+      ctx.fillText(phase2 ? '回车复制纯数值 · 支持 °C/°F、px/rem、0b/0x、=ts' : 'Windows CNG 原生瞬算 · 回车复制 · 支持 =uuid / =b64 / =json', px + 38, py + 155);
       ctx.restore();
 
-      // Secondary quick rows
       const subRows = [
         { badge: 'WIN', col: '#8B5CF6', title: 'w code  ·  Visual Studio Code — LightLaunchpad', sub: '窗口瞬切 · 直达已打开窗口' },
         { badge: 'EV',  col: '#10B981', title: 'f 架构设计.pdf  ·  Everything 本地秒搜 < 3ms', sub: '零 DLL 依赖 · WM_COPYDATA 原生直连' }
       ];
       subRows.forEach((row, i) => {
-        const ry = py + 182 + i * 54;
-        rrect(ctx, px + 34, ry + 10, 44, 26, 7);
-        ctx.fillStyle = row.col;
-        ctx.fill();
-        ctx.font = `700 ${Math.round(W * 0.0095)}px "Segoe UI", sans-serif`;
+        const ry = py + 194 + i * 64;
+        rrect(ctx, px + 34, ry + 10, 48, 30, 8);
+        ctx.fillStyle = row.col; ctx.fill();
+        ctx.font = '700 12px "Segoe UI", sans-serif';
         ctx.fillStyle = '#FFF'; ctx.textAlign = 'center';
-        ctx.fillText(row.badge, px + 56, ry + 23);
+        ctx.fillText(row.badge, px + 58, ry + 25);
 
         ctx.textAlign = 'left';
-        ctx.font = `600 ${Math.round(W * 0.013)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.font = '600 16px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#E2E8F0';
-        ctx.fillText(row.title, px + 92, ry + 18);
-        ctx.font = `400 ${Math.round(W * 0.010)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.fillText(row.title, px + 96, ry + 18);
+        ctx.font = '400 13px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#64748B';
-        ctx.fillText(row.sub, px + 92, ry + 36);
+        ctx.fillText(row.sub, px + 96, ry + 39);
       });
 
       ctx.restore();
-      drawAnamorphicFlare(ctx, W, H, W * 0.72, H * 0.34, Math.sin(invLerp(0.4, 2.4, lt) * Math.PI) * 0.55);
-      drawCutFlash(ctx, W, H, lt);
-      drawCinemaOverlay(ctx, W, H, '02 · LIQUID GLASS SPOTLIGHT & DEV MICRO-TOOLS', '离线开发微工具 · 单位换算 · 窗口瞬切', invLerp(0.15, 0.55, lt) * (1 - invLerp(3.0, 3.35, lt)), 'bottom');
+      drawAnamorphicFlare(ctx, 920, 230, Math.sin(invLerp(0.4, 2.4, lt) * Math.PI) * 0.55);
+      drawCutFlash(ctx, lt);
+      drawCinemaOverlay(ctx, '02 · LIQUID GLASS SPOTLIGHT & DEV MICRO-TOOLS', '离线开发微工具 · 单位换算 · 窗口瞬切', invLerp(0.15, 0.55, lt) * (1 - invLerp(3.0, 3.35, lt)), 'bottom');
     }
 
-    // SHOT 3: Alt+V Liquid Clipboard -> F3 Pin Image Detach to Floating Window
-    drawShot3ClipPin(ctx, W, H, lt) {
-      const detach = easeOutExpo(invLerp(1.15, 2.25, lt));
-      const zoomScale = lerp(1.0, 1.32, easeInOutCubic(invLerp(2.0, 3.1, lt)));
+    // SHOT 3: Zero-Overlap Side-by-Side Alt+V Clipboard -> F3 Detached Floating Pin
+    drawShot3ClipPin(ctx, lt) {
+      const detach = easeOutExpo(invLerp(0.85, 1.85, lt));
+      const zoomScale = lerp(0.96, 1.12, easeInOutCubic(invLerp(1.85, 3.1, lt)));
 
       ctx.save();
-      drawBokehField(ctx, W, H, lt + 6.6, 0.65);
+      drawBokehField(ctx, lt + 6.6, 0.65);
 
-      // Left: Alt+V Liquid Glass Clipboard Panel
-      const cw = W * 0.36, ch = H * 0.58;
-      const cx = lerp(W * 0.32, W * 0.13, detach);
-      const cy = H * 0.19;
+      // Left stage (strictly x: 96..576, zero overlap with right stage!)
+      const cw = 480, ch = 396;
+      const cx = lerp(400, 96, detach);
+      const cy = 124;
       drawLiquidGlassPanel(ctx, cx, cy, cw, ch, 20, invLerp(0.1, 1.3, lt), '139, 92, 246');
 
-      ctx.font = `700 ${Math.round(W * 0.013)}px "Microsoft YaHei UI", sans-serif`;
+      ctx.font = '700 16px "Microsoft YaHei UI", sans-serif';
       ctx.fillStyle = '#F8FAFC'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText('⌕  Alt+V 液态玻璃剪贴板', cx + 20, cy + 32);
+      ctx.fillText('⌕  Alt+V 液态玻璃剪贴板', cx + 22, cy + 34);
 
-      // 3 Clipboard cards
       const cards = [
-        { tag: 'IMG', col: '#8B5CF6', title: '界面设计稿_v14.png · 1920×1080', meta: 'WIC 压缩 · 支持 OCR & F3 贴图', active: true },
+        { tag: 'IMG',  col: '#8B5CF6', title: '设计稿_v14.png · 1920×1080', meta: 'WIC 压缩 · 支持 OCR & F3 贴图', active: true },
         { tag: '#3B8', col: '#3B82F6', title: '#3B82F6 · 实时色块卡片', meta: 'Figma · 刚刚', active: false },
-        { tag: 'URL', col: '#0EA5E9', title: 'https://lightlaunchpad.thomasthzh.top', meta: 'Chrome · 2 分钟前 · ★ 已置顶', active: false }
+        { tag: 'URL',  col: '#0EA5E9', title: 'lightlaunchpad.thomasthzh.top', meta: 'Chrome · 2 分钟前 · ★ 已置顶', active: false }
       ];
       cards.forEach((c, i) => {
-        const ry = cy + 64 + i * 90;
-        rrect(ctx, cx + 16, ry, cw - 32, 76, 12);
-        ctx.fillStyle = c.active ? 'rgba(139, 92, 246, 0.24)' : 'rgba(255, 255, 255, 0.04)';
+        const ry = cy + 66 + i * 102;
+        rrect(ctx, cx + 18, ry, cw - 36, 86, 12);
+        ctx.fillStyle = c.active ? 'rgba(139, 92, 246, 0.24)' : 'rgba(255, 255, 255, 0.045)';
         ctx.fill();
         ctx.strokeStyle = c.active ? 'rgba(196, 181, 253, 0.65)' : 'rgba(255,255,255,0.08)';
         ctx.lineWidth = 1.2; ctx.stroke();
 
-        rrect(ctx, cx + 28, ry + 18, 46, 40, 9);
+        rrect(ctx, cx + 30, ry + 20, 52, 46, 10);
         ctx.fillStyle = c.col; ctx.fill();
-        ctx.font = `700 ${Math.round(W * 0.0095)}px "Segoe UI", sans-serif`;
+        ctx.font = '700 13px "Segoe UI", sans-serif';
         ctx.fillStyle = '#FFF'; ctx.textAlign = 'center';
-        ctx.fillText(c.tag, cx + 51, ry + 38);
+        ctx.fillText(c.tag, cx + 56, ry + 43);
 
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(cx + 94, ry + 8, c.active ? (cw - 232) : (cw - 122), 70);
+        ctx.clip();
         ctx.textAlign = 'left';
-        ctx.font = `600 ${Math.round(W * 0.012)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.font = '600 15px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#F8FAFC';
-        ctx.fillText(c.title, cx + 86, ry + 28);
-        ctx.font = `400 ${Math.round(W * 0.0098)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.fillText(c.title, cx + 94, ry + 32);
+        ctx.font = '400 12px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#94A3B8';
-        ctx.fillText(c.meta, cx + 86, ry + 52);
+        ctx.fillText(c.meta, cx + 94, ry + 56);
+        ctx.restore();
 
         if (c.active) {
-          rrect(ctx, cx + cw - 110, ry + 22, 42, 28, 7);
-          ctx.fillStyle = 'rgba(139, 92, 246, 0.42)'; ctx.fill();
+          rrect(ctx, cx + cw - 126, ry + 27, 48, 32, 8);
+          ctx.fillStyle = 'rgba(139, 92, 246, 0.45)'; ctx.fill();
           ctx.fillStyle = '#EDE9FE'; ctx.textAlign = 'center';
-          ctx.font = `700 ${Math.round(W * 0.009)}px "Microsoft YaHei UI", sans-serif`;
-          ctx.fillText('贴图', cx + cw - 89, ry + 36);
+          ctx.font = '700 12px "Microsoft YaHei UI", sans-serif';
+          ctx.fillText('贴图', cx + cw - 102, ry + 43);
 
-          rrect(ctx, cx + cw - 62, ry + 22, 38, 28, 7);
+          rrect(ctx, cx + cw - 72, ry + 27, 44, 32, 8);
           ctx.fillStyle = 'rgba(16, 185, 129, 0.34)'; ctx.fill();
           ctx.fillStyle = '#6EE7B7';
-          ctx.fillText('OCR', cx + cw - 43, ry + 36);
+          ctx.fillText('OCR', cx + cw - 50, ry + 43);
         }
       });
 
-      // F3 badge pulse
-      if (lt >= 0.85 && lt < 1.85) {
-        const ba = Math.sin(invLerp(0.85, 1.85, lt) * Math.PI);
-        ctx.save();
-        ctx.globalAlpha = ba;
-        rrect(ctx, cx + cw * 0.5 - 48, cy + 88, 96, 40, 12);
-        ctx.fillStyle = '#8B5CF6'; ctx.fill();
-        ctx.font = `700 ${Math.round(W * 0.015)}px "Segoe UI", sans-serif`;
-        ctx.fillStyle = '#FFF'; ctx.textAlign = 'center';
-        ctx.fillText('F3 贴图', cx + cw * 0.5, cy + 108);
-        ctx.restore();
-      }
-
-      // Right: Detached Topmost Pinned Image Window scaling smoothly
+      // Right stage: F3 Detached Topmost Pin Window (strictly x >= 632, never overlaps left panel!)
       if (detach > 0.02) {
-        const baseW = W * 0.30 * zoomScale;
-        const baseH = H * 0.34 * zoomScale;
-        const fx = lerp(cx + cw * 0.5, W * 0.72, detach) - baseW * 0.5;
-        const fy = lerp(cy + 100, H * 0.46, detach) - baseH * 0.5;
+        const pinW = 450 * zoomScale;
+        const pinH = 290 * zoomScale;
+        const targetCx = 918;
+        const targetCy = 322;
+        const fx = lerp(cx + cw + 40, targetCx - pinW * 0.5, detach);
+        const fy = targetCy - pinH * 0.5;
 
-        drawLiquidGlassPanel(ctx, fx, fy, baseW, baseH, 16, invLerp(1.6, 3.0, lt), '56, 189, 248');
+        // Luminous motion link arrow between clipboard & pinned image
+        ctx.save();
+        ctx.globalAlpha = detach * 0.75;
+        ctx.strokeStyle = '#A78BFA';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.moveTo(cx + cw + 6, cy + 110);
+        ctx.lineTo(fx - 10, targetCy - 40);
+        ctx.stroke();
+        ctx.restore();
 
-        // Rich UI mockup artwork inside pinned image
-        const artGrad = ctx.createLinearGradient(fx + 10, fy + 10, fx + baseW - 10, fy + baseH - 10);
+        ctx.save();
+        ctx.globalAlpha = clamp(detach * 1.25, 0, 1);
+        drawLiquidGlassPanel(ctx, fx, fy, pinW, pinH, 16, invLerp(1.6, 3.0, lt), '56, 189, 248');
+
+        const artGrad = ctx.createLinearGradient(fx + 10, fy + 10, fx + pinW - 10, fy + pinH - 10);
         artGrad.addColorStop(0, '#0f294a');
         artGrad.addColorStop(0.5, '#1e1b4b');
         artGrad.addColorStop(1, '#064e3b');
-        rrect(ctx, fx + 8, fy + 8, baseW - 16, baseH - 16, 10);
+        rrect(ctx, fx + 10, fy + 10, pinW - 20, pinH - 20, 10);
         ctx.fillStyle = artGrad; ctx.fill();
 
-        // Abstract geometric preview inside pinned screenshot
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
-        ctx.beginPath(); ctx.arc(fx + baseW * 0.35, fy + baseH * 0.45, baseH * 0.22, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = 'rgba(167, 139, 250, 0.55)';
-        ctx.beginPath(); ctx.arc(fx + baseW * 0.62, fy + baseH * 0.52, baseH * 0.18, 0, Math.PI * 2); ctx.fill();
+        // Crisp mini UI wireframe preview inside pinned screenshot
+        rrect(ctx, fx + 28, fy + 28, pinW - 56, 34, 8);
+        ctx.fillStyle = 'rgba(255,255,255,0.09)'; ctx.fill();
+        ctx.fillStyle = '#38BDF8';
+        ctx.beginPath(); ctx.arc(fx + 48, fy + 45, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#A78BFA';
+        ctx.beginPath(); ctx.arc(fx + 68, fy + 45, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#10B981';
+        ctx.beginPath(); ctx.arc(fx + 88, fy + 45, 6, 0, Math.PI * 2); ctx.fill();
 
-        // Floating HUD zoom pill
+        rrect(ctx, fx + 28, fy + 76, (pinW - 72) * 0.52, pinH - 134, 10);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.22)'; ctx.fill();
+        rrect(ctx, fx + 44 + (pinW - 72) * 0.52, fy + 76, (pinW - 72) * 0.48, pinH - 134, 10);
+        ctx.fillStyle = 'rgba(167, 139, 250, 0.22)'; ctx.fill();
+
         const pct = Math.round(zoomScale * 100);
-        rrect(ctx, fx + baseW - 164, fy + baseH - 34, 152, 24, 12);
-        ctx.fillStyle = 'rgba(8, 12, 20, 0.82)'; ctx.fill();
-        ctx.font = `600 ${Math.round(W * 0.0092)}px "Microsoft YaHei UI", sans-serif`;
-        ctx.fillStyle = '#E2E8F0'; ctx.textAlign = 'center';
-        ctx.fillText(`${pct}% · 置顶贴图 · Esc关闭`, fx + baseW - 88, fy + baseH - 22);
+        rrect(ctx, fx + pinW - 206, fy + pinH - 40, 190, 26, 13);
+        ctx.fillStyle = 'rgba(8, 12, 20, 0.86)'; ctx.fill();
+        ctx.font = '600 12px "Microsoft YaHei UI", sans-serif';
+        ctx.fillStyle = '#E2E8F0'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(`${pct}% · F3 置顶贴图 · Esc关闭`, fx + pinW - 111, fy + pinH - 27);
+        ctx.restore();
       }
 
       ctx.restore();
-      drawAnamorphicFlare(ctx, W, H, W * 0.72, H * 0.46, Math.sin(invLerp(1.15, 2.2, lt) * Math.PI) * 0.8, '167, 139, 250');
-      drawCutFlash(ctx, W, H, lt);
-      drawCinemaOverlay(ctx, W, H, '03 · LIQUID CLIPBOARD & F3 PIN-TO-SCREEN', 'Alt+V 液态剪贴板 · 离线 OCR · F3 一键屏幕贴图', invLerp(0.15, 0.5, lt) * (1 - invLerp(3.0, 3.35, lt)), 'bottom');
+      drawAnamorphicFlare(ctx, 918, 322, Math.sin(invLerp(0.95, 2.0, lt) * Math.PI) * 0.85, '167, 139, 250');
+      drawCutFlash(ctx, lt);
+      drawCinemaOverlay(ctx, '03 · LIQUID CLIPBOARD & F3 PIN-TO-SCREEN', 'Alt+V 液态剪贴板 · 离线 OCR · F3 一键屏幕贴图', invLerp(0.15, 0.5, lt) * (1 - invLerp(3.0, 3.35, lt)), 'bottom');
     }
 
     // SHOT 4: Macro Close-Up Liquid Glass Screen Color Picker (>color)
-    drawShot4ColorPicker(ctx, W, H, lt) {
-      const zoom = lerp(1.0, 1.12, easeOutCubic(lt / 3.0));
+    drawShot4ColorPicker(ctx, lt) {
+      const zoom = lerp(1.0, 1.09, easeOutCubic(lt / 3.0));
       ctx.save();
-      ctx.translate(W * 0.5, H * 0.5);
+      ctx.translate(VW * 0.5, VH * 0.5);
       ctx.scale(zoom, zoom);
-      ctx.translate(-W * 0.5, -H * 0.5);
+      ctx.translate(-VW * 0.5, -VH * 0.5);
 
-      // Rich studio color palette canvas in background
       const swatches = ['#0F172A', '#1E3A8A', '#2563EB', '#3B82F6', '#06B6D4', '#10B981', '#8B5CF6', '#EC4899'];
-      const swW = W / swatches.length;
+      const swW = VW / swatches.length;
       swatches.forEach((hex, i) => {
         ctx.fillStyle = hex;
         ctx.globalAlpha = 0.28;
-        ctx.fillRect(i * swW, H * 0.16, swW + 1, H * 0.68);
+        ctx.fillRect(i * swW, 110, swW + 1, 470);
       });
       ctx.globalAlpha = 1;
 
-      // Magnifier trajectory locking onto #3B82F6
       const moveT = easeInOutCubic(invLerp(0.1, 1.65, lt));
-      const mx = lerp(W * 0.24, W * 0.50, moveT);
-      const my = lerp(H * 0.54, H * 0.44, moveT) + Math.sin(moveT * Math.PI) * -H * 0.06;
+      const mx = lerp(310, 640, moveT);
+      const my = lerp(360, 290, moveT) + Math.sin(moveT * Math.PI) * -42;
       const snapped = lt >= 1.68;
 
-      const lensR = H * 0.20;
+      const lensR = 132;
       const grid = 9;
       const cell = (lensR * 2) / grid;
 
-      // Outer shadow + circular pixel magnifier
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,0.72)';
       ctx.shadowBlur = 42;
@@ -756,31 +758,27 @@
       ctx.clip();
       for (let dy = 0; dy < grid; dy++) {
         for (let dx = 0; dx < grid; dx++) {
-          const idx = clamp(Math.floor(((mx + (dx - 4) * 28) / W) * swatches.length), 0, swatches.length - 1);
+          const idx = clamp(Math.floor(((mx + (dx - 4) * 28) / VW) * swatches.length), 0, swatches.length - 1);
           ctx.fillStyle = (dx === 4 && dy === 4) ? '#3B82F6' : swatches[idx];
           ctx.fillRect(mx - lensR + dx * cell, my - lensR + dy * cell, cell, cell);
         }
       }
-      // Pixel grid lines
       ctx.strokeStyle = 'rgba(255,255,255,0.16)';
       ctx.lineWidth = 1;
       for (let i = 1; i < grid; i++) {
         ctx.beginPath(); ctx.moveTo(mx - lensR + i * cell, my - lensR); ctx.lineTo(mx - lensR + i * cell, my + lensR); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(mx - lensR, my - lensR + i * cell); ctx.lineTo(mx + lensR, my - lensR + i * cell); ctx.stroke();
       }
-      // Center crosshair box
       ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 2.6;
       ctx.strokeRect(mx - cell * 0.5, my - cell * 0.5, cell, cell);
       ctx.restore();
 
-      // Liquid Glass lens rim
       ctx.strokeStyle = snapped ? '#7DD3FC' : 'rgba(255,255,255,0.88)';
       ctx.lineWidth = snapped ? 4.5 : 3;
       ctx.beginPath(); ctx.arc(mx, my, lensR, 0, Math.PI * 2); ctx.stroke();
 
-      // Live Hex + RGB Capsule below lens
-      const pillW = W * 0.24, pillH = 44;
+      const pillW = 286, pillH = 44;
       const pillX = mx - pillW * 0.5, pillY = my + lensR + 18;
       drawLiquidGlassPanel(ctx, pillX, pillY, pillW, pillH, 22, snapped ? invLerp(1.68, 2.5, lt) : -1, '56, 189, 248');
 
@@ -788,27 +786,27 @@
       ctx.beginPath(); ctx.arc(pillX + 24, pillY + pillH * 0.5, 11, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = '#FFF'; ctx.lineWidth = 1.5; ctx.stroke();
 
-      ctx.font = `700 ${Math.round(W * 0.0135)}px "Consolas", monospace`;
+      ctx.font = '700 17px "Consolas", monospace';
       ctx.fillStyle = '#F8FAFC'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillText(snapped ? '#3B82F6  ✓ 已复制' : '#3B82F6  59,130,246', pillX + 46, pillY + pillH * 0.5);
 
       ctx.restore();
       if (snapped) {
-        drawAnamorphicFlare(ctx, W, H, W * 0.5, H * 0.44, Math.sin(invLerp(1.68, 2.5, lt) * Math.PI) * 0.95);
+        drawAnamorphicFlare(ctx, 640, 290, Math.sin(invLerp(1.68, 2.5, lt) * Math.PI) * 0.95);
       }
-      drawCutFlash(ctx, W, H, lt);
-      drawCinemaOverlay(ctx, W, H, '04 · LIQUID GLASS COLOR PICKER (>color)', '11×11 像素微距放大镜 · 一键吸色直入剪贴板', invLerp(0.15, 0.5, lt) * (1 - invLerp(2.65, 2.95, lt)), 'bottom');
+      drawCutFlash(ctx, lt);
+      drawCinemaOverlay(ctx, '04 · LIQUID GLASS COLOR PICKER (>color)', '11×11 像素微距放大镜 · 一键吸色直入剪贴板', invLerp(0.15, 0.5, lt) * (1 - invLerp(2.65, 2.95, lt)), 'bottom');
     }
 
     // SHOT 5: High-Energy 4-Card Montage (Window Snap, Keep Awake, DDC/CI Brightness, Ctrl+Alt+D Auto Clicker)
-    drawShot5PowerMontage(ctx, W, H, lt) {
+    drawShot5PowerMontage(ctx, lt) {
       ctx.save();
-      drawBokehField(ctx, W, H, lt + 13.0, 0.55);
+      drawBokehField(ctx, lt + 13.0, 0.55);
 
-      const gap = 20;
-      const gw = (W * 0.80 - gap) * 0.5;
-      const gh = (H * 0.62 - gap) * 0.5;
-      const gx0 = W * 0.10, gy0 = H * 0.14;
+      const gap = 22;
+      const gw = 500, gh = 186;
+      const gx0 = (VW - (gw * 2 + gap)) * 0.5;
+      const gy0 = 132;
 
       const cards = [
         { x: gx0,            y: gy0,            delay: 0.0, accent: '56, 189, 248',  cmd: '>left / >right / >top', title: '极速窗口分屏与置顶',   sub: '跨屏移窗 · >alpha 80 透明' },
@@ -822,91 +820,86 @@
         if (p <= 0.01) return;
         ctx.save();
         ctx.translate(c.x + gw * 0.5, c.y + gh * 0.5);
-        ctx.scale(lerp(0.86, 1.0, p), lerp(0.86, 1.0, p));
+        ctx.scale(lerp(0.88, 1.0, p), lerp(0.88, 1.0, p));
         ctx.translate(-(c.x + gw * 0.5), -(c.y + gh * 0.5));
         ctx.globalAlpha = clamp(p, 0, 1);
 
         drawLiquidGlassPanel(ctx, c.x, c.y, gw, gh, 18, invLerp(c.delay + 0.2, c.delay + 1.4, lt), c.accent);
 
-        // Command badge
-        rrect(ctx, c.x + 22, c.y + 20, Math.min(gw - 44, 196), 28, 14);
+        rrect(ctx, c.x + 24, c.y + 24, 210, 30, 15);
         ctx.fillStyle = `rgba(${c.accent}, 0.22)`; ctx.fill();
-        ctx.font = `700 ${Math.round(W * 0.0105)}px "Consolas", monospace`;
+        ctx.font = '700 13px "Consolas", monospace';
         ctx.fillStyle = `rgb(${c.accent})`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText(c.cmd, c.x + 34, c.y + 34);
+        ctx.fillText(c.cmd, c.x + 36, c.y + 39);
 
-        ctx.font = `700 ${Math.round(W * 0.0165)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.font = '700 22px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#F8FAFC';
-        ctx.fillText(c.title, c.x + 22, c.y + 74);
+        ctx.fillText(c.title, c.x + 24, c.y + 88);
 
-        ctx.font = `400 ${Math.round(W * 0.0105)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.font = '400 14px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#94A3B8';
-        ctx.fillText(c.sub, c.x + 22, c.y + 102);
+        ctx.fillText(c.sub, c.x + 24, c.y + 124);
 
-        // Live animated micro-visual on the right of each card
-        const vx = c.x + gw - 76, vy = c.y + gh * 0.55;
+        const vx = c.x + gw - 74, vy = c.y + gh * 0.54;
         if (idx === 0) {
           rrect(ctx, vx - 40, vy - 26, 36, 52, 6);
           ctx.fillStyle = 'rgba(56, 189, 248, 0.35)'; ctx.fill();
           rrect(ctx, vx + 2, vy - 26, 36, 52, 6);
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)'; ctx.lineWidth = 1.6; ctx.stroke();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)'; ctx.lineWidth = 1.8; ctx.stroke();
         } else if (idx === 1) {
-          ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.arc(vx, vy, 24, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 1.65); ctx.stroke();
-          ctx.font = `700 ${Math.round(W * 0.010)}px "Segoe UI", sans-serif`;
+          ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 3.2;
+          ctx.beginPath(); ctx.arc(vx, vy, 26, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 1.65); ctx.stroke();
+          ctx.font = '700 13px "Segoe UI", sans-serif';
           ctx.fillStyle = '#FDE68A'; ctx.textAlign = 'center';
           ctx.fillText('60m', vx, vy);
         } else if (idx === 2) {
-          const fillW = lerp(18, 72, easeInOutCubic(invLerp(0.8, 2.6, lt)));
+          const fillW = lerp(20, 74, easeInOutCubic(invLerp(0.8, 2.6, lt)));
           rrect(ctx, vx - 42, vy - 8, 84, 16, 8);
           ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill();
           rrect(ctx, vx - 42, vy - 8, fillW, 16, 8);
           ctx.fillStyle = '#A78BFA'; ctx.fill();
         } else if (idx === 3) {
-          // Rapid clicker pulse ripples
           const beat = (lt * 4.2) % 1;
           ctx.strokeStyle = `rgba(16, 185, 129, ${(1 - beat).toFixed(2)})`;
-          ctx.lineWidth = 2.4;
-          ctx.beginPath(); ctx.arc(vx, vy, lerp(8, 34, beat), 0, Math.PI * 2); ctx.stroke();
+          ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.arc(vx, vy, lerp(8, 36, beat), 0, Math.PI * 2); ctx.stroke();
           ctx.fillStyle = '#10B981';
           ctx.beginPath(); ctx.arc(vx, vy, 8, 0, Math.PI * 2); ctx.fill();
         }
         ctx.restore();
       });
 
-      // Top live Auto-Clicker HUD pill appearing at lt > 1.35
       if (lt > 1.35) {
         const hp = easeOutExpo(invLerp(1.35, 1.85, lt));
-        const hw = W * 0.30, hh = 34;
-        const hx = (W - hw) * 0.5, hy = lerp(-40, H * 0.075, hp);
-        rrect(ctx, hx, hy, hw, hh, 17);
-        ctx.fillStyle = 'rgba(12, 18, 28, 0.92)'; ctx.fill();
+        const hw = 370, hh = 36;
+        const hx = (VW - hw) * 0.5, hy = lerp(-40, 68, hp);
+        rrect(ctx, hx, hy, hw, hh, 18);
+        ctx.fillStyle = 'rgba(12, 18, 28, 0.94)'; ctx.fill();
         ctx.strokeStyle = '#34D399'; ctx.lineWidth = 1.4; ctx.stroke();
         ctx.fillStyle = '#10B981';
-        ctx.beginPath(); ctx.arc(hx + 18, hy + hh * 0.5, 5, 0, Math.PI * 2); ctx.fill();
-        ctx.font = `600 ${Math.round(W * 0.0105)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.beginPath(); ctx.arc(hx + 20, hy + hh * 0.5, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.font = '600 13px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#ECFDF5'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText('连点中 · 左键 · 100ms (10/s) · Ctrl+Alt+D 停', hx + 30, hy + hh * 0.5);
+        ctx.fillText('连点中 · 左键 · 100ms (10/s) · Ctrl+Alt+D 停', hx + 34, hy + hh * 0.5);
       }
 
       ctx.restore();
-      drawCutFlash(ctx, W, H, lt);
-      drawCinemaOverlay(ctx, W, H, '05 · ALL-IN-ONE NATIVE POWER SUITE', '连点器 · 分屏置顶 · 咖啡因防休眠 · 硬件亮度直控', invLerp(0.15, 0.5, lt) * (1 - invLerp(3.2, 3.55, lt)), 'bottom');
+      drawCutFlash(ctx, lt);
+      drawCinemaOverlay(ctx, '05 · ALL-IN-ONE NATIVE POWER SUITE', '连点器 · 分屏置顶 · 咖啡因防休眠 · 硬件亮度直控', invLerp(0.15, 0.5, lt) * (1 - invLerp(3.2, 3.55, lt)), 'bottom');
     }
 
     // SHOT 6: Multi-Dimensional Keyboard Heatmap + 64x36 Screen Spatial Click Nebula
-    drawShot6Heatmap(ctx, W, H, lt) {
-      const zoom = lerp(0.95, 1.04, easeOutCubic(lt / 2.8));
+    drawShot6Heatmap(ctx, lt) {
+      const zoom = lerp(0.96, 1.03, easeOutCubic(lt / 2.8));
       ctx.save();
-      ctx.translate(W * 0.5, H * 0.5);
+      ctx.translate(VW * 0.5, VH * 0.5);
       ctx.scale(zoom, zoom);
-      ctx.translate(-W * 0.5, -H * 0.5);
+      ctx.translate(-VW * 0.5, -VH * 0.5);
 
-      const cw = W * 0.80, ch = H * 0.62;
-      const cx = (W - cw) * 0.5, cy = H * 0.16;
+      const cw = 1020, ch = 416;
+      const cx = (VW - cw) * 0.5, cy = 114;
       drawLiquidGlassPanel(ctx, cx, cy, cw, ch, 22, invLerp(0.2, 1.6, lt), '16, 185, 129');
 
-      // Top KPI strip
       const prog = easeOutExpo(invLerp(0.05, 1.4, lt));
       const kpis = [
         { k: '今日敲击', v: Math.round(lerp(4200, 12860, prog)).toLocaleString(), c: '#38BDF8' },
@@ -914,23 +907,22 @@
         { k: '鼠标行程', v: `${lerp(48.0, 118.4, prog).toFixed(1)} m`, c: '#A855F7' },
         { k: '快捷键效率', v: `${Math.round(lerp(120, 468, prog))} 次`, c: '#F59E0B' }
       ];
-      const kw = (cw - 68) / 4;
+      const kw = (cw - 76) / 4;
       kpis.forEach((m, i) => {
-        const kx = cx + 22 + i * (kw + 8);
-        rrect(ctx, kx, cy + 20, kw, 66, 12);
+        const kx = cx + 22 + i * (kw + 10);
+        rrect(ctx, kx, cy + 20, kw, 70, 12);
         ctx.fillStyle = 'rgba(255,255,255,0.045)'; ctx.fill();
-        rrect(ctx, kx + 14, cy + 30, 24, 3.5, 2);
+        rrect(ctx, kx + 14, cy + 30, 26, 3.5, 2);
         ctx.fillStyle = m.c; ctx.fill();
-        ctx.font = `500 ${Math.round(W * 0.0098)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.font = '500 13px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#94A3B8'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
         ctx.fillText(m.k, kx + 14, cy + 48);
-        ctx.font = `700 ${Math.round(W * 0.0175)}px "Segoe UI", sans-serif`;
+        ctx.font = '700 22px "Segoe UI", sans-serif';
         ctx.fillStyle = '#F8FAFC';
-        ctx.fillText(m.v, kx + 14, cy + 70);
+        ctx.fillText(m.v, kx + 14, cy + 72);
       });
 
-      // Left: 2D ANSI Keyboard Heatmap
-      const kbX = cx + 22, kbY = cy + 104, kbW = cw * 0.56, kbH = ch - 126;
+      const kbX = cx + 22, kbY = cy + 108, kbW = 580, kbH = ch - 130;
       const rows = [
         ['1','2','3','4','5','6','7','8','9','0','Bksp'],
         ['Q','W','E','R','T','Y','U','I','O','P'],
@@ -939,34 +931,33 @@
         ['Alt','Space','Alt']
       ];
       const hot = new Set(['E','A','S','D','C','V','Space','Enter','Bksp','Shift','Ctrl']);
-      const rh = (kbH - 20) / 5;
+      const rh = (kbH - 24) / 5;
       rows.forEach((row, r) => {
-        const uw = (kbW - (row.length - 1) * 5) / row.length;
+        const uw = (kbW - (row.length - 1) * 6) / row.length;
         row.forEach((k, c) => {
-          const kx = kbX + c * (uw + 5), ky = kbY + r * (rh + 5);
+          const kx = kbX + c * (uw + 6), ky = kbY + r * (rh + 6);
           const pulse = Math.sin(lt * 3.2 + r * 0.8 + c * 0.5) * 0.5 + 0.5;
           rrect(ctx, kx, ky, uw, rh, 6);
           ctx.fillStyle = k === 'Space' ? 'rgba(239, 68, 68, 0.90)'
             : hot.has(k) ? (pulse > 0.5 ? 'rgba(245, 158, 11, 0.88)' : 'rgba(234, 88, 12, 0.86)')
             : ((r + c) % 3 === 0 ? 'rgba(14, 165, 233, 0.55)' : 'rgba(255,255,255,0.08)');
           ctx.fill();
-          ctx.font = `600 ${Math.round(W * 0.009)}px "Segoe UI", sans-serif`;
+          ctx.font = '600 12px "Segoe UI", sans-serif';
           ctx.fillStyle = '#F8FAFC'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(k, kx + uw * 0.5, ky + rh * 0.5);
         });
       });
 
-      // Right: 64x36 Screen Spatial Click Heatmap Nebula
       const sx = kbX + kbW + 20, sy = kbY, sw = cw - kbW - 64, sh = kbH;
       rrect(ctx, sx, sy, sw, sh, 12);
-      ctx.fillStyle = 'rgba(6, 10, 18, 0.72)'; ctx.fill();
+      ctx.fillStyle = 'rgba(6, 10, 18, 0.76)'; ctx.fill();
       ctx.strokeStyle = 'rgba(255,255,255,0.09)'; ctx.lineWidth = 1; ctx.stroke();
 
       const spots = [
-        { fx: 0.25, fy: 0.30, r: 0.32, col: 'rgba(239, 68, 68, 0.75)' },
-        { fx: 0.52, fy: 0.52, r: 0.38, col: 'rgba(245, 158, 11, 0.72)' },
-        { fx: 0.78, fy: 0.26, r: 0.26, col: 'rgba(56, 189, 248, 0.70)' },
-        { fx: 0.68, fy: 0.78, r: 0.28, col: 'rgba(16, 185, 129, 0.65)' }
+        { fx: 0.25, fy: 0.30, r: 0.32, col: 'rgba(239, 68, 68, 0.78)' },
+        { fx: 0.52, fy: 0.52, r: 0.38, col: 'rgba(245, 158, 11, 0.75)' },
+        { fx: 0.78, fy: 0.26, r: 0.26, col: 'rgba(56, 189, 248, 0.72)' },
+        { fx: 0.68, fy: 0.78, r: 0.28, col: 'rgba(16, 185, 129, 0.68)' }
       ];
       ctx.save();
       rrect(ctx, sx, sy, sw, sh, 12); ctx.clip();
@@ -981,71 +972,70 @@
         ctx.fillRect(sx, sy, sw, sh);
       });
       ctx.restore();
-      ctx.font = `600 ${Math.round(W * 0.0095)}px "Microsoft YaHei UI", sans-serif`;
-      ctx.fillStyle = '#CBD5E1'; ctx.textAlign = 'left';
-      ctx.fillText('64×36 屏幕点击空间热力图 · 一键导出海报', sx + 12, sy + sh - 16);
+      ctx.font = '600 13px "Microsoft YaHei UI", sans-serif';
+      ctx.fillStyle = '#CBD5E1'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('64×36 屏幕点击空间热力图 · 一键导出海报', sx + 14, sy + sh - 18);
 
       ctx.restore();
-      drawCutFlash(ctx, W, H, lt);
-      drawCinemaOverlay(ctx, W, H, '06 · MULTI-DIMENSIONAL LOCAL PRIVACY TELEMETRY', '多维键鼠热力图 · 空间点击星云 · 100% 本地零上传', invLerp(0.15, 0.45, lt) * (1 - invLerp(2.45, 2.75, lt)), 'bottom');
+      drawCutFlash(ctx, lt);
+      drawCinemaOverlay(ctx, '06 · MULTI-DIMENSIONAL LOCAL PRIVACY TELEMETRY', '多维键鼠热力图 · 空间点击星云 · 100% 本地零上传', invLerp(0.15, 0.45, lt) * (1 - invLerp(2.45, 2.75, lt)), 'bottom');
     }
 
-    // SHOT 7: 4.03 MB Hero Impact + Brand Convergence Finale
-    drawShot7Finale(ctx, W, H, lt) {
-      const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 10, W * 0.5, H * 0.45, W * 0.62);
+    // SHOT 7: 4.03 MB Hero Slam + Authentic Official Logo Convergence
+    drawShot7Finale(ctx, lt) {
+      const bg = ctx.createRadialGradient(VW * 0.5, VH * 0.45, 10, VW * 0.5, VH * 0.45, 760);
       bg.addColorStop(0, '#132242');
       bg.addColorStop(0.55, '#070c17');
       bg.addColorStop(1, '#03050a');
       ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, W, H);
-      drawBokehField(ctx, W, H, lt + 19.4, 0.85);
+      ctx.fillRect(0, 0, VW, VH);
+      drawBokehField(ctx, lt + 19.4, 0.85);
 
       if (lt < 1.15) {
-        // Dramatic 4.03 MB size slam
         const slam = easeOutExpo(invLerp(0.0, 0.45, lt));
         const fadeOut = 1 - invLerp(0.88, 1.15, lt);
         ctx.save();
         ctx.globalAlpha = clamp(slam * fadeOut, 0, 1);
-        ctx.translate(W * 0.5, H * 0.46);
-        ctx.scale(lerp(1.45, 1.0, slam), lerp(1.45, 1.0, slam));
+        ctx.translate(VW * 0.5, VH * 0.46);
+        ctx.scale(lerp(1.42, 1.0, slam), lerp(1.42, 1.0, slam));
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.font = `800 ${Math.round(W * 0.095)}px "Segoe UI", sans-serif`;
-        const tg = ctx.createLinearGradient(0, -60, 0, 60);
+        ctx.font = '800 122px "Segoe UI", sans-serif';
+        const tg = ctx.createLinearGradient(0, -64, 0, 64);
         tg.addColorStop(0, '#FFFFFF');
         tg.addColorStop(1, '#38BDF8');
         ctx.fillStyle = tg;
         ctx.fillText('4.03 MB', 0, -14);
 
-        ctx.font = `600 ${Math.round(W * 0.017)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.font = '600 22px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#94A3B8';
-        ctx.fillText('全套液态玻璃与 10+ 效率神器 · 单文件原生 C++ · 零依赖', 0, 68);
+        ctx.fillText('全套液态玻璃与 10+ 效率神器 · 单文件原生 C++ · 零依赖', 0, 74);
         ctx.restore();
 
-        drawAnamorphicFlare(ctx, W, H, W * 0.5, H * 0.45, Math.sin(invLerp(0.0, 0.9, lt) * Math.PI) * 1.25);
+        drawAnamorphicFlare(ctx, VW * 0.5, 326, Math.sin(invLerp(0.0, 0.9, lt) * Math.PI) * 1.25);
       } else {
-        // Brand emblem convergence
         const bt = lt - 1.15;
         const enter = easeOutExpo(invLerp(0.0, 0.65, bt));
-        const size = lerp(H * 0.20, H * 0.27, enter);
-        drawEmblem2A(ctx, W * 0.5, H * 0.39, size, invLerp(0.25, 1.25, bt));
+        const size = lerp(144, 192, enter);
+        this.drawOfficialLogo(ctx, VW * 0.5, 278, size, invLerp(0.25, 1.25, bt));
 
         ctx.save();
         ctx.globalAlpha = easeOutExpo(invLerp(0.2, 0.8, bt));
         ctx.textAlign = 'center';
-        ctx.font = `800 ${Math.round(W * 0.046)}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 58px "Segoe UI", "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillText('LightLaunchpad', W * 0.5, H * 0.65);
+        ctx.fillText('LightLaunchpad', VW * 0.5, 456);
 
-        ctx.font = `500 ${Math.round(W * 0.0165)}px "Microsoft YaHei UI", sans-serif`;
+        ctx.font = '500 21px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#94A3B8';
-        ctx.fillText('Windows 原生液态玻璃启动台 · 单文件 4.03 MB · V1.14', W * 0.5, H * 0.725);
+        ctx.fillText('Windows 原生液态玻璃启动台 · 单文件 4.03 MB · V1.14', VW * 0.5, 514);
         ctx.restore();
-        drawAnamorphicFlare(ctx, W, H, W * 0.5, H * 0.39, Math.sin(invLerp(0.0, 1.2, bt) * Math.PI) * 0.85);
+        drawAnamorphicFlare(ctx, VW * 0.5, 278, Math.sin(invLerp(0.0, 1.2, bt) * Math.PI) * 0.85);
       }
 
-      drawCutFlash(ctx, W, H, lt);
-      drawCinemaOverlay(ctx, W, H, '', '', 0);
+      drawCutFlash(ctx, lt);
+      drawCinemaOverlay(ctx, '', '', 0);
     }
   }
 
