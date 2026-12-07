@@ -3,7 +3,7 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$ProductVersion = "1.11.0",
     [string]$OutputRoot = "release",
-    [string]$Runtime = "win-x64",
+    [ValidateSet('win-x64')][string]$Runtime = "win-x64",
     [switch]$Development
 )
 
@@ -34,6 +34,12 @@ $isDirty = -not [string]::IsNullOrWhiteSpace($status)
 if ($isDirty -and -not $Development) {
     throw 'Refusing to create a stable package from a dirty repository. Re-run with -Development for an explicitly labeled development package.'
 }
+if (-not $Development) {
+    # Fail closed until LLP-016 binds all acceptance evidence to the Stable
+    # candidate (including actual IME, workload/pixel mutation proofs and memory).
+    # There is deliberately no override that converts a candidate into a release.
+    throw 'Stable packaging is disabled until LLP-016 candidate-bound production acceptance is complete. Use -Development only for a labeled test candidate.'
+}
 
 $buildChannel = if ($Development) { 'Development' } else { 'Stable' }
 $Version = if ($Development) {
@@ -43,7 +49,7 @@ else {
     $ProductVersion
 }
 
-$releaseRoot = Join-Path $repoRoot $OutputRoot
+$releaseRoot = if ([System.IO.Path]::IsPathRooted($OutputRoot)) { $OutputRoot } else { Join-Path $repoRoot $OutputRoot }
 $packageName = "LightLaunchpad-nativeui-$Runtime-$Version"
 $packageRoot = Join-Path $releaseRoot $packageName
 $zipPath = Join-Path $releaseRoot "$packageName.zip"
@@ -54,24 +60,27 @@ if (-not $packageRootFull.StartsWith($releaseRootFull + [System.IO.Path]::Direct
     throw "Package output must stay under the release directory."
 }
 
-New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
-if (Test-Path $packageRoot) {
-    Remove-Item -LiteralPath $packageRoot -Recurse -Force
+if ((Test-Path -LiteralPath $packageRootFull) -or (Test-Path -LiteralPath $zipPath)) {
+    throw 'Package output already exists. Choose a fresh -OutputRoot; existing candidates will not be deleted or overwritten.'
 }
-if (Test-Path $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
+$gateEvidence = Join-Path $releaseRootFull ($packageName + '-gates')
+$gateSuite = 'Unit'
+# A Development ZIP is a labeled test candidate, never a release-gate bypass.
+# Stable packaging is fail-closed above while candidate-bound gates are incomplete.
+& (Join-Path $PSScriptRoot 'test-native-ui.ps1') -Suite $gateSuite -EvidenceDirectory $gateEvidence
 
 & (Join-Path $PSScriptRoot "build-native-ui.ps1") `
     -OutputDirectory $packageRoot `
     -ProductVersion $ProductVersion `
     -BuildCommit $buildCommit `
     -BuildChannel $buildChannel
-if ($LASTEXITCODE -ne 0) {
-    throw "Native UI build failed with exit code $LASTEXITCODE."
-}
-
-Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $zipPath -Force
+$executablePath = Join-Path $packageRootFull 'LightLaunchpad.NativeUi.exe'
+& (Join-Path $PSScriptRoot 'test-native-package.ps1') -ExecutablePath $executablePath -ProductVersion $ProductVersion -BuildCommit $buildCommit -BuildChannel $buildChannel -EvidenceDirectory $gateEvidence
+$candidateZip = Join-Path $releaseRootFull ($packageName + '.candidate.zip')
+if (Test-Path -LiteralPath $candidateZip) { throw 'A previous candidate ZIP exists; choose a fresh output root.' }
+Compress-Archive -LiteralPath $executablePath -DestinationPath $candidateZip
+& (Join-Path $PSScriptRoot 'test-native-package.ps1') -ExecutablePath $executablePath -ProductVersion $ProductVersion -BuildCommit $buildCommit -BuildChannel $buildChannel -ZipPath $candidateZip -EvidenceDirectory $gateEvidence
+Move-Item -LiteralPath $candidateZip -Destination $zipPath
 
 [pscustomobject]@{
     PackageDirectory = $packageRoot
@@ -80,4 +89,6 @@ Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $zipPath -F
     Version = $Version
     Commit = $buildCommit
     Channel = $buildChannel.ToLowerInvariant()
+    GateSuite = $gateSuite
+    GateEvidence = $gateEvidence
 }

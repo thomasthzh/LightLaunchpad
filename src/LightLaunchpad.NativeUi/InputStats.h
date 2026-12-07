@@ -10,6 +10,11 @@
 
 namespace llp::stats
 {
+
+// Privacy interlock: suppresses RawInput keystroke/mouse aggregation during sensitive Auto-Type operations.
+void SetTransientSuppress(bool suppress) noexcept;
+bool IsTransientSuppressed() noexcept;
+
 struct DailyStats
 {
     std::string date; // YYYY-MM-DD (local time)

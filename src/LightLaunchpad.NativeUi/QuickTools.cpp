@@ -1,5 +1,6 @@
 #include "QuickTools.h"
 #include "Hotwords.h"
+#include "render/DynamicPill.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -26,9 +27,9 @@ namespace
 constexpr wchar_t kPinClassName[] = L"LightLaunchpad.PinImageWindow";
 constexpr wchar_t kPickerClassName[] = L"LightLaunchpad.ColorPickerWindow";
 constexpr wchar_t kTimerClassName[] = L"LightLaunchpad.QuickToolsTimer";
-constexpr wchar_t kClickerHudClassName[] = L"LightLaunchpad.AutoClickerHud";
 
 constexpr UINT_PTR kAwakeTimerId = 4101;
+constexpr UINT_PTR kFocusTickTimerId = 4102;
 constexpr int kPinMenuReset = 5001;
 constexpr int kPinMenuAlpha70 = 5002;
 constexpr int kPinMenuAlpha100 = 5003;
@@ -39,7 +40,11 @@ constexpr int kPinMenuCloseAll = 5005;
 std::vector<HWND> g_pinWindows;
 HWND g_timerHwnd = nullptr;
 HWND g_pickerHwnd = nullptr;
-HWND g_clickerHudHwnd = nullptr;
+
+bool g_focusTimerActive = false;
+int g_focusTimerTotalSec = 1500;
+std::chrono::steady_clock::time_point g_focusTimerEnd{};
+std::wstring g_focusTimerTitle = L"专注倒计时";
 
 std::atomic<bool> g_clickerRunning{false};
 std::atomic<int> g_clickerIntervalMs{100};
@@ -303,6 +308,8 @@ void ResizePinAroundCenter(HWND hwnd, PinWindowState* s, float nextScale)
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+void SyncDynamicPillState();
+
 LRESULT CALLBACK PinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     auto* s = reinterpret_cast<PinWindowState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -440,6 +447,7 @@ LRESULT CALLBACK PinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         g_pinWindows.erase(std::remove(g_pinWindows.begin(), g_pinWindows.end(), hwnd), g_pinWindows.end());
         delete s;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        SyncDynamicPillState();
         return 0;
     }
     }
@@ -450,6 +458,24 @@ LRESULT CALLBACK PinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 // 2. Keep-Awake Timer Window
 // ============================================================================
 
+void SyncDynamicPillState()
+{
+    llp::render::DynamicPillState ps;
+    const auto ck = GetAutoClickerStatus();
+    ps.clickerActive = ck.active;
+    ps.clickerLabel = ck.label;
+    const auto ft = GetFocusTimerStatus();
+    ps.timerActive = ft.active;
+    ps.timerRemainingSec = ft.remainingSeconds;
+    ps.timerTotalSec = g_focusTimerTotalSec;
+    ps.timerTitle = ft.title;
+    const auto aw = GetKeepAwakeStatus();
+    ps.keepAwakeActive = aw.active;
+    ps.keepAwakeLabel = aw.label;
+    ps.pinnedImageCount = g_pinWindows.size();
+    llp::render::DynamicPill::SyncStatus(ps);
+}
+
 LRESULT CALLBACK TimerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_TIMER && wParam == kAwakeTimerId)
@@ -459,6 +485,32 @@ LRESULT CALLBACK TimerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (std::chrono::steady_clock::now() >= g_keepAwakeEnd)
             {
                 SetKeepAwake(false, 0);
+            }
+        }
+        return 0;
+    }
+    if (msg == WM_TIMER && wParam == kFocusTickTimerId)
+    {
+        if (g_focusTimerActive)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= g_focusTimerEnd)
+            {
+                const std::wstring finishedTitle = g_focusTimerTitle;
+                StopFocusTimer();
+                MessageBeep(MB_ICONASTERISK);
+                std::thread([finishedTitle]() {
+                    Sleep(220);
+                    MessageBeep(MB_ICONASTERISK);
+                    MessageBoxW(nullptr,
+                        (finishedTitle + L" 已完成！").c_str(),
+                        L"LightLaunchpad 专注倒计时",
+                        MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+                }).detach();
+            }
+            else
+            {
+                SyncDynamicPillState();
             }
         }
         return 0;
@@ -829,6 +881,7 @@ bool PinImageFileToScreen(const std::wstring& imagePath, POINT anchorScreen)
     g_pinWindows.push_back(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     UpdateWindow(hwnd);
+    SyncDynamicPillState();
     return true;
 }
 
@@ -840,6 +893,7 @@ void CloseAllPinnedImages()
         if (IsWindow(h)) DestroyWindow(h);
     }
     g_pinWindows.clear();
+    SyncDynamicPillState();
 }
 
 size_t GetPinnedImageCount()
@@ -865,6 +919,7 @@ bool SetKeepAwake(bool enabled, int durationMinutes)
             g_keepAwakeTimed = false;
             if (g_timerHwnd) KillTimer(g_timerHwnd, kAwakeTimerId);
         }
+        SyncDynamicPillState();
         return true;
     }
     else
@@ -873,6 +928,7 @@ bool SetKeepAwake(bool enabled, int durationMinutes)
         g_keepAwakeActive = false;
         g_keepAwakeTimed = false;
         if (g_timerHwnd) KillTimer(g_timerHwnd, kAwakeTimerId);
+        SyncDynamicPillState();
         return true;
     }
 }
@@ -1291,132 +1347,118 @@ bool ExecuteBuiltinQuickTool(
         return true;
     }
 
+    if (target == L"focus_timer")
+    {
+        if (argLower == L"off" || argLower == L"0" || argLower == L"stop")
+        {
+            StopFocusTimer();
+            statusOut = L"已取消专注倒计时";
+            return true;
+        }
+        if (argLower.empty() && g_focusTimerActive)
+        {
+            StopFocusTimer();
+            statusOut = L"已取消专注倒计时";
+            return true;
+        }
+        int minutes = 25;
+        std::wstring title = L"专注倒计时";
+        const std::wstring trimmedArg = TrimWide(arg);
+        if (!trimmedArg.empty())
+        {
+            const size_t sp = trimmedArg.find(L' ');
+            const std::wstring firstTok = (sp == std::wstring::npos) ? trimmedArg : trimmedArg.substr(0, sp);
+            try { minutes = std::stoi(firstTok); } catch (...) { minutes = 25; }
+            if (sp != std::wstring::npos)
+            {
+                const std::wstring rest = TrimWide(trimmedArg.substr(sp + 1));
+                if (!rest.empty()) title = rest;
+            }
+        }
+        StartFocusTimer(minutes, title);
+        statusOut = L"倒计时已开始：" + title + L" (" + std::to_wstring(std::clamp(minutes, 1, 240)) + L" 分钟)";
+        return true;
+    }
+
+    if (target == L"media_mute")
+    {
+        SendMediaVirtualKey(VK_VOLUME_MUTE);
+        statusOut = L"已切换系统静音";
+        return true;
+    }
+
+    if (target == L"media_play")
+    {
+        SendMediaVirtualKey(VK_MEDIA_PLAY_PAUSE);
+        statusOut = L"已切换媒体播放 / 暂停";
+        return true;
+    }
+
+    if (target == L"media_next")
+    {
+        SendMediaVirtualKey(VK_MEDIA_NEXT_TRACK);
+        statusOut = L"已切换下一曲";
+        return true;
+    }
+
     return false;
 }
 
-namespace
+bool StartFocusTimer(int durationMinutes, const std::wstring& title)
 {
-
-LRESULT CALLBACK ClickerHudWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
-{
-    if (msg == WM_ERASEBKGND) return 1;
-    if (msg == WM_PAINT)
-    {
-        PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        const int w = rc.right - rc.left;
-        const int h = rc.bottom - rc.top;
-
-        HDC memDc = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDc, bmp);
-
-        HBRUSH bgBr = CreateSolidBrush(RGB(16, 20, 28));
-        FillRect(memDc, &rc, bgBr);
-        DeleteObject(bgBr);
-
-        HPEN rimPen = CreatePen(PS_SOLID, 1, RGB(52, 211, 153));
-        HGDIOBJ oldPen = SelectObject(memDc, rimPen);
-        HGDIOBJ oldBr = SelectObject(memDc, GetStockObject(NULL_BRUSH));
-        RoundRect(memDc, 0, 0, w, h, 16, 16);
-        SelectObject(memDc, oldBr);
-        SelectObject(memDc, oldPen);
-        DeleteObject(rimPen);
-
-        // Active emerald indicator dot
-        HBRUSH dotBr = CreateSolidBrush(RGB(16, 185, 129));
-        HPEN nullPen = static_cast<HPEN>(GetStockObject(NULL_PEN));
-        oldBr = SelectObject(memDc, dotBr);
-        oldPen = SelectObject(memDc, nullPen);
-        Ellipse(memDc, 12, h / 2 - 5, 22, h / 2 + 5);
-        SelectObject(memDc, oldBr);
-        SelectObject(memDc, oldPen);
-        DeleteObject(dotBr);
-
-        const int iv = g_clickerIntervalMs.load();
-        const bool rb = g_clickerRightButton.load();
-        const int cps = std::max(1, static_cast<int>(std::round(1000.0 / std::max(10, iv))));
-        wchar_t label[96]{};
-        std::swprintf(label, 96, L"连点中 · %s · %dms (%d/s) · Ctrl+Alt+D 停", rb ? L"右键" : L"左键", iv, cps);
-
-        HFONT font = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
-        HGDIOBJ oldFont = SelectObject(memDc, font);
-        SetBkMode(memDc, TRANSPARENT);
-        SetTextColor(memDc, RGB(236, 246, 255));
-        RECT tr{28, 0, w - 10, h};
-        DrawTextW(memDc, label, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(memDc, oldFont);
-        DeleteObject(font);
-
-        BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
-        SelectObject(memDc, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDc);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    EnsureTimerWindow();
+    const int clamped = std::clamp(durationMinutes, 1, 240);
+    g_focusTimerActive = true;
+    g_focusTimerTotalSec = clamped * 60;
+    g_focusTimerTitle = title.empty() ? L"专注倒计时" : title;
+    g_focusTimerEnd = std::chrono::steady_clock::now() + std::chrono::minutes(clamped);
+    if (g_timerHwnd) SetTimer(g_timerHwnd, kFocusTickTimerId, 1000, nullptr);
+    SyncDynamicPillState();
+    return true;
 }
 
-void ShowClickerHud()
+void StopFocusTimer()
 {
-    static bool registered = false;
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
-    if (!registered)
-    {
-        WNDCLASSEXW wc{sizeof(wc)};
-        wc.lpfnWndProc = ClickerHudWndProc;
-        wc.hInstance = hInst;
-        wc.lpszClassName = kClickerHudClassName;
-        RegisterClassExW(&wc);
-        registered = true;
-    }
-
-    constexpr int kHudW = 310;
-    constexpr int kHudH = 34;
-    POINT pt{};
-    GetCursorPos(&pt);
-    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(mon, &mi);
-    const int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - kHudW) / 2;
-    const int y = mi.rcWork.top + 16;
-
-    if (!g_clickerHudHwnd || !IsWindow(g_clickerHudHwnd))
-    {
-        g_clickerHudHwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
-            kClickerHudClassName,
-            L"LightLaunchpad AutoClicker HUD",
-            WS_POPUP,
-            x, y, kHudW, kHudH,
-            nullptr, nullptr, hInst, nullptr);
-        if (g_clickerHudHwnd)
-        {
-            SetLayeredWindowAttributes(g_clickerHudHwnd, 0, 226, LWA_ALPHA);
-            ApplyWindowRoundCorners(g_clickerHudHwnd);
-        }
-    }
-    if (g_clickerHudHwnd)
-    {
-        SetWindowPos(g_clickerHudHwnd, HWND_TOPMOST, x, y, kHudW, kHudH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        InvalidateRect(g_clickerHudHwnd, nullptr, FALSE);
-    }
+    g_focusTimerActive = false;
+    if (g_timerHwnd) KillTimer(g_timerHwnd, kFocusTickTimerId);
+    SyncDynamicPillState();
 }
 
-void HideClickerHud()
+FocusTimerStatus GetFocusTimerStatus()
 {
-    if (g_clickerHudHwnd && IsWindow(g_clickerHudHwnd))
+    FocusTimerStatus st;
+    st.active = g_focusTimerActive;
+    st.title = g_focusTimerTitle;
+    if (!g_focusTimerActive)
     {
-        ShowWindow(g_clickerHudHwnd, SW_HIDE);
+        st.label = L"未开启";
+        return st;
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= g_focusTimerEnd)
+    {
+        st.remainingSeconds = 0;
+        st.label = L"00:00";
+        return st;
+    }
+    const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(g_focusTimerEnd - now).count();
+    st.remainingSeconds = static_cast<int>((remMs + 999) / 1000);
+    wchar_t buf[32]{};
+    std::swprintf(buf, 32, L"%02d:%02d", st.remainingSeconds / 60, st.remainingSeconds % 60);
+    st.label = buf;
+    return st;
 }
 
-} // namespace
+void SendMediaVirtualKey(WORD vk)
+{
+    INPUT inputs[2]{};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = vk;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = vk;
+    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, inputs, sizeof(INPUT));
+}
 
 bool StartAutoClicker(int intervalMs, bool rightButton)
 {
@@ -1425,7 +1467,7 @@ bool StartAutoClicker(int intervalMs, bool rightButton)
     g_clickerIntervalMs.store(clamped);
     g_clickerRightButton.store(rightButton);
     g_clickerRunning.store(true);
-    ShowClickerHud();
+    SyncDynamicPillState();
 
     std::lock_guard<std::mutex> lock(g_clickerMutex);
     g_clickerThread = std::thread([]() {
@@ -1459,7 +1501,7 @@ void StopAutoClicker()
         std::lock_guard<std::mutex> lock(g_clickerMutex);
         if (g_clickerThread.joinable()) g_clickerThread.join();
     }
-    HideClickerHud();
+    SyncDynamicPillState();
 }
 
 bool ToggleAutoClicker()
@@ -1487,13 +1529,11 @@ AutoClickerStatus GetAutoClickerStatus()
 void ShutdownQuickTools()
 {
     StopAutoClicker();
-    if (g_clickerHudHwnd && IsWindow(g_clickerHudHwnd))
-    {
-        DestroyWindow(g_clickerHudHwnd);
-        g_clickerHudHwnd = nullptr;
-    }
-    SetKeepAwake(false, 0);
+    StopFocusTimer();
+    g_keepAwakeActive = false;
+    SetThreadExecutionState(ES_CONTINUOUS);
     CloseAllPinnedImages();
+    llp::render::DynamicPill::Shutdown();
     if (g_pickerHwnd && IsWindow(g_pickerHwnd))
     {
         DestroyWindow(g_pickerHwnd);

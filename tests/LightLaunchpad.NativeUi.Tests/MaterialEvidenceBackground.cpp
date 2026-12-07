@@ -167,6 +167,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 {
     switch (message)
     {
+    case WM_MOUSEACTIVATE:
+        // Active-window tracking can ask this even with WS_EX_NOACTIVATE.
+        return MA_NOACTIVATE;
     case SelectCaseMessage:
     {
         const int requested = static_cast<int>(wParam);
@@ -250,6 +253,12 @@ int ArgumentCaseIndex()
     LocalFree(arguments);
     return std::clamp(result, 0, static_cast<int>(Cases.size()) - 1);
 }
+
+bool ShowPassiveBackground(HWND window)
+{
+    return SetWindowPos(window, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
+}
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
@@ -271,7 +280,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     const int width = monitor.bounds.right - monitor.bounds.left;
     const int height = monitor.bounds.bottom - monitor.bounds.top;
     HWND window = CreateWindowExW(
-        WS_EX_TOOLWINDOW,
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         WindowClassName,
         Cases[static_cast<std::size_t>(g_caseIndex)].name,
         WS_POPUP,
@@ -284,7 +293,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         instance,
         nullptr);
     if (!window) return 2;
-    ShowWindow(window, SW_SHOW);
+    if (!ShowPassiveBackground(window)) { DestroyWindow(window); return 2; }
     UpdateWindow(window);
     MSG message = {};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)

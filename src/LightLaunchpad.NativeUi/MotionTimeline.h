@@ -9,6 +9,7 @@ struct Frame
     double overlayOpacity = 0.0;
     double focus = 0.0;
     double press = 0.0;
+    double opticalPress = 0.0;
     double focusScale = 1.0;
     bool active = false;
     bool targetVisible = false;
@@ -24,6 +25,7 @@ public:
     void SetVisible(bool visible, double nowMs);
     void SetFocus(bool focused, double nowMs);
     void Press(double nowMs);
+    void SetOpticalPress(bool held, double nowMs);
 
     Frame Sample(double nowMs) const;
     bool IsActive(double nowMs) const;
@@ -52,6 +54,7 @@ private:
     bool reducedMotion_ = false;
     Tween visibility_;
     Tween focus_;
+    Tween opticalPress_;
     double pressStartMs_ = 0.0;
     bool pressActive_ = false;
 };

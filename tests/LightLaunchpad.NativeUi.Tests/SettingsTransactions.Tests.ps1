@@ -292,6 +292,19 @@ try {
     $llpStartupControl = [LightLaunchpad.Tests.SettingsWindows]::GetDlgItem($llpSettingsWindow, 3010)
     Assert-True ($llpHotkeyControl -ne [IntPtr]::Zero -and $llpDiagnosticsControl -ne [IntPtr]::Zero -and $llpStartupControl -ne [IntPtr]::Zero) 'Required settings controls were not found.'
 
+    $llpWidthControl = [LightLaunchpad.Tests.SettingsWindows]::GetDlgItem($llpSettingsWindow, 3006)
+    $llpOriginalWidth = [LightLaunchpad.Tests.SettingsWindows]::ReadText($llpWidthControl)
+    $llpBeforeInvalid = Get-Content -Raw -Encoding UTF8 -LiteralPath $llpSettingsPath
+    foreach ($llpInvalidNumber in @('abc', '720px', '519', '1601', '720.5', 'NaN')) {
+        [LightLaunchpad.Tests.SettingsWindows]::SetText($llpWidthControl, $llpInvalidNumber)
+        [LightLaunchpad.Tests.SettingsWindows]::SendCommand($llpSettingsWindow, 3012)
+        Assert-Equal $llpBeforeInvalid (Get-Content -Raw -Encoding UTF8 -LiteralPath $llpSettingsPath) 'Invalid numeric input changed persisted settings.'
+        Assert-Equal $llpInvalidNumber ([LightLaunchpad.Tests.SettingsWindows]::ReadText($llpWidthControl)) 'Invalid input was silently replaced instead of remaining editable.'
+        Assert-True ([LightLaunchpad.Tests.SettingsWindows]::ReadText($llpDiagnosticsControl).Contains('not saved')) 'Invalid input did not explain why settings were not saved.'
+    }
+    [LightLaunchpad.Tests.SettingsWindows]::SetText($llpWidthControl, $llpOriginalWidth)
+    Write-Output 'PASS SettingsTransaction_InvalidNumbersRemainEditableAndNeverPersist'
+
     $llpConflictReservation = [LightLaunchpad.Tests.ReservedHotkey]::TryCreate($llpModifiers, [uint32][char]'8')
     Assert-True ($null -ne $llpConflictReservation) 'The test could not reserve the candidate conflict hotkey.'
     [LightLaunchpad.Tests.SettingsWindows]::SetText($llpHotkeyControl, $llpConflictHotkey)

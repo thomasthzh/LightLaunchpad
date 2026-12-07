@@ -98,6 +98,56 @@ if ($Mode -eq 'Performance') {
 }
 
 if ($Mode -eq 'Visual') {
+    function Assert-LlpVisualPixelAuthority($Diagnostics, $ManifestEntry, [string]$Case) {
+        Assert-True ($null -ne $Diagnostics.PSObject.Properties['pixelAcceptancePassed'] -and $Diagnostics.pixelAcceptancePassed -is [bool] -and $Diagnostics.pixelAcceptancePassed -eq $true) "Visual capture did not complete its pixel acceptance gates for $Case."
+        $llpSyntheticSource = 'synthetic-legacy-search-sampling-formula-not-pixel-optics'
+        Assert-True ($null -ne $ManifestEntry) "Visual manifest has no unique case authority for $Case."
+        Assert-Equal $Case ([string]$ManifestEntry.background) "Visual manifest case mismatch for $Case."
+        Assert-Equal ([string]$Diagnostics.executableSha256) ([string]$ManifestEntry.executableSha256) "Visual manifest EXE ownership mismatch for $Case."
+        Assert-True ($null -ne $Diagnostics.legacyPixelAnalysis) "Visual evidence omitted isolated legacy search diagnostics for $Case."
+        $llpLegacy = $Diagnostics.legacyPixelAnalysis
+        $llpModel = $ManifestEntry.legacySearchSamplingModel
+        Assert-Equal $llpSyntheticSource ([string]$llpLegacy.measurementSources.search) "Legacy search source is not explicitly synthetic for $Case."
+        Assert-Equal $llpSyntheticSource ([string]$llpModel.source) "Manifest search source is not explicitly synthetic for $Case."
+        Assert-Equal 'Legacy formula or policy target only; not measured refraction, displacement, or optical acceptance.' ([string]$llpModel.limitation) "Manifest omitted the legacy optics limitation for $Case."
+        foreach ($llpField in @('searchCenterTranslationDip', 'maximumEdgeDisplacementDip', 'edgeSampleVectors')) {
+            Assert-True ($null -eq $Diagnostics.pixelAnalysis.PSObject.Properties[$llpField]) "Synthetic $llpField leaked into actual pixel analysis for $Case."
+            Assert-Equal ($llpLegacy.$llpField | ConvertTo-Json -Depth 8 -Compress) ($llpModel.$llpField | ConvertTo-Json -Depth 8 -Compress) "Manifest legacy $llpField did not match isolated diagnostics for $Case."
+        }
+        $llpSources = $Diagnostics.pixelAnalysis.measurementSources
+        Assert-True ($null -eq $llpSources.PSObject.Properties['search']) "Actual pixel analysis presented synthetic search mapping as an optical source for $Case."
+        Assert-Equal 'actual-pixels-against-independent-production-fixture-RGBA' ([string]$llpSources.duplicateAndScale) "Visual icon source is not actual fixture pixels for $Case."
+        Assert-Equal 'all-actual-opaque-glyph-cores-and-style-matched-adjacency' ([string]$llpSources.contrast) "Visual glyph source is not actual exhaustive adjacency for $Case."
+        Assert-Equal 'all-actual-production-focus-rim-cores-and-style-matched-adjacency' ([string]$llpSources.focusBoundary) "Visual focus source is not actual exhaustive adjacency for $Case."
+        Assert-Equal $true $Diagnostics.contentAcceptance.accepted "Visual actual content was not accepted for $Case."
+        $llpReport = $Diagnostics.contentAcceptance.report
+        Assert-Equal $true $llpReport.accepted "Visual actual content report was not accepted for $Case."
+        foreach ($llpField in @('executableSha256', 'buildIdentity', 'effectiveDpi')) { Assert-Equal $Diagnostics.$llpField $llpReport.$llpField "Visual actual report $llpField ownership mismatch for $Case." }
+        $llpRegions = @($llpReport.measurements | Where-Object { $_.kind -in @('glyph', 'focus') })
+        Assert-Equal 5 $llpRegions.Count "Visual actual content does not have all five current result-focus regions for $Case."
+        foreach ($llpName in @('search', 'focused-title', 'unfocused-title', 'focus-rim', 'auxiliary-text')) {
+            $llpMatches = @($llpRegions | Where-Object name -eq $llpName)
+            Assert-Equal 1 $llpMatches.Count "Visual actual $llpName region is missing or duplicated for $Case."
+            $llpRegion = $llpMatches[0]
+            $llpIsFocus = $llpName -eq 'focus-rim'
+            Assert-Equal $(if ($llpIsFocus) { 'focus' } else { 'glyph' }) $llpRegion.kind "Visual actual $llpName kind mismatch for $Case."
+            $llpRequiredContrast = if ($llpIsFocus) { 3.0 } else { 4.5 }
+            Assert-Equal $llpRequiredContrast $llpRegion.requiredContrast "Visual actual $llpName lowered its contrast gate for $Case."
+            Assert-Equal 'actual-committed-scene-desktop-and-nonfuture-luminance-sample' $llpRegion.inkAuthority "Visual actual $llpName ink authority mismatch for $Case."
+            Assert-True ($llpRegion.contrastMode -in @('halo', 'transparent-neighbor')) "Visual actual $llpName has an unknown contrast mode for $Case."
+            $llpExpectedAdjacency = if ($llpRegion.contrastMode -eq 'halo') { 'actual-composite-RGB-at-high-coverage-halo-pixels-alpha-at-least-191' } else { 'all-actual-nearest-transparent-coverage-contour-samples' }
+            Assert-Equal $llpExpectedAdjacency $llpRegion.adjacency "Visual actual $llpName adjacency authority mismatch for $Case."
+            $llpSamples = $llpRegion.pixels
+            Assert-True ($llpSamples.coreSampleCount -ge 8 -and $llpSamples.pairedHaloSamples -ge 8 -and $llpSamples.unpairedHaloSamples -eq 0 -and $llpSamples.unpairedCoreAdjacencySamples -eq 0 -and $llpSamples.unmatchedForegroundCorePixels -eq 0 -and $llpSamples.minimumActualCoreHaloContrast -ge $llpRequiredContrast) "Visual actual $llpName failed exhaustive core/adjacency/RGB/contrast gates for $Case."
+        }
+        $llpIcons = @($llpReport.measurements | Where-Object kind -eq 'independent-fixture-icon')
+        Assert-Equal 2 $llpIcons.Count "Visual actual content lacks both independent fixture icons for $Case."
+        foreach ($llpName in @('focused-icon', 'unfocused-icon')) {
+            $llpMatches = @($llpIcons | Where-Object name -eq $llpName)
+            Assert-Equal 1 $llpMatches.Count "Visual actual $llpName fixture missing or duplicated for $Case."
+            Assert-True ($null -ne $llpMatches[0].pixels.duplicatedComponentRatio -and $null -ne $llpMatches[0].pixels.focusedTileScaleDeltaPercent -and $llpMatches[0].pixels.duplicatedComponentRatio -le 0.05 -and $llpMatches[0].pixels.focusedTileScaleDeltaPercent -le 0.5) "Visual actual $llpName duplicate/scale gates failed for $Case."
+        }
+    }
     Assert-True (-not [string]::IsNullOrWhiteSpace($EvidenceDirectory)) 'Visual mode requires -EvidenceDirectory.'
     $llpEvidenceRoot = if ([System.IO.Path]::IsPathRooted($EvidenceDirectory)) {
         [System.IO.Path]::GetFullPath($EvidenceDirectory)
@@ -131,6 +181,9 @@ if ($Mode -eq 'Visual') {
         Assert-True (Test-Path -LiteralPath $llpPngPath -PathType Leaf) "Visual evidence PNG missing: $llpCase."
         Assert-True (Test-Path -LiteralPath $llpDiagnosticsPath -PathType Leaf) "Visual evidence diagnostics missing: $llpCase."
         $llpDiagnostics = Get-Content -Raw -Encoding UTF8 -LiteralPath $llpDiagnosticsPath | ConvertFrom-Json
+        $llpManifestEntries = @($llpManifest.evidence | Where-Object background -eq $llpCase)
+        Assert-Equal 1 $llpManifestEntries.Count "Visual manifest case is missing or duplicated: $llpCase."
+        Assert-LlpVisualPixelAuthority $llpDiagnostics $llpManifestEntries[0] $llpCase
         Assert-Equal $llpCase ([string]$llpDiagnostics.background) "Visual evidence background label mismatch for $llpCase."
         Assert-True ([uint32]$llpDiagnostics.nativeUiPid -gt 0) "Visual evidence NativeUi PID missing for $llpCase."
         Assert-True ([string]$llpDiagnostics.executableSha256 -match '^[0-9a-f]{64}$') "Visual evidence executable SHA256 missing or invalid for $llpCase."
@@ -147,8 +200,9 @@ if ($Mode -eq 'Visual') {
         }
         finally { $llpBitmap.Dispose() }
         $llpPixels = $llpDiagnostics.pixelAnalysis
-        Assert-True ([double]$llpPixels.searchCenterTranslationDip -le 0.5) "Search center translated above 0.5 DIP for $llpCase."
-        Assert-True ([double]$llpPixels.maximumEdgeDisplacementDip -le 1.5) "Search edge displacement exceeded 1.5 DIP for $llpCase."
+        # Old search vectors are a recomputed legacy CPU contract, not sampled
+        # UV coordinates from the current GPU effect. They must not certify
+        # optical acceptance; actual mapping is checked by GPU readback tests.
         Assert-True ([double]$llpPixels.duplicatedComponentRatio -le 0.05) "Duplicated component area exceeded 5% for $llpCase."
         Assert-True ([double]$llpPixels.focusedTileScaleDeltaPercent -le 0.5) "Focused tile scale delta exceeded 0.5% for $llpCase."
         Assert-True ([double]$llpPixels.textContrastMinimum -ge 4.5) "Text contrast fell below 4.5:1 for $llpCase."
@@ -159,21 +213,6 @@ if ($Mode -eq 'Visual') {
             Assert-True ($null -ne $llpDiagnostics.focusedTile) "Production focused-tile geometry missing for $llpCase."
             Assert-Equal 'Flow' ([string]$llpDiagnostics.query) "Controlled evidence query mismatch for $llpCase."
             Assert-Equal 'results' ([string]$llpDiagnostics.focus) "Controlled evidence focus mismatch for $llpCase."
-            Assert-Equal 5 @($llpPixels.edgeSampleVectors).Count "Controlled search edge-vector count mismatch for $llpCase."
-            $llpDipScale = 96.0 / [Math]::Max(1, [int]$llpDiagnostics.effectiveDpi)
-            $llpSearchLeft = [double]$llpDiagnostics.scene.search.left * $llpDipScale
-            $llpSearchTop = [double]$llpDiagnostics.scene.search.top * $llpDipScale
-            $llpSearchRight = [double]$llpDiagnostics.scene.search.right * $llpDipScale
-            $llpSearchBottom = [double]$llpDiagnostics.scene.search.bottom * $llpDipScale
-            foreach ($llpVector in @($llpPixels.edgeSampleVectors)) {
-                Assert-True ([double]$llpVector.displacementDip -le 1.5) "Recorded edge vector exceeded 1.5 DIP for $llpCase."
-                Assert-True (
-                    [double]$llpVector.sourceXDip -ge $llpSearchLeft -and
-                    [double]$llpVector.sourceXDip -le $llpSearchRight -and
-                    [double]$llpVector.sourceYDip -ge $llpSearchTop -and
-                    [double]$llpVector.sourceYDip -le $llpSearchBottom
-                ) "Recorded edge-vector source escaped the production search bounds for $llpCase."
-            }
         }
         if ($llpCase -in @('text-grid', 'saturated-cool')) {
             Assert-Equal $true ([bool]$llpDiagnostics.liveAdvancedWithoutReopen) "Live desktop identity did not advance without hide/reopen for $llpCase."
@@ -212,8 +251,18 @@ try {
         $llpSpotlightScript = Join-Path $PSScriptRoot 'SpotlightFlowBehavior.Tests.ps1'
         function Invoke-LlpCanonicalHostFlow {
             param([string]$Name, [string[]]$FlowArguments = @())
-            $llpFlowOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $llpSpotlightScript @FlowArguments 2>&1)
-            $llpFlowExitCode = $LASTEXITCODE
+            # Capture the failing child's diagnostics before asserting its exit.
+            # Windows PowerShell otherwise throws on merged native stderr and
+            # discards the output that explains an intermittent flow failure.
+            $llpFlowErrorPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $llpFlowOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $llpSpotlightScript @FlowArguments 2>&1)
+                $llpFlowExitCode = $LASTEXITCODE
+            }
+            finally {
+                $ErrorActionPreference = $llpFlowErrorPreference
+            }
             $llpFlowOutput | ForEach-Object { Write-Output $_ }
             Assert-Equal 0 $llpFlowExitCode "$Name Spotlight host flow failed."
             Assert-True (@($llpFlowOutput | Where-Object { [string]$_ -eq 'PASS SpotlightFlow_AltDSearchEnterAndResultNavigationLaunchExactTargets' }).Count -eq 1) "$Name Spotlight host flow omitted the canonical PASS marker."
@@ -274,8 +323,11 @@ public static class LightLaunchpadMaterialProbeNative {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     public static IntPtr CreateAuxiliaryWindow(int x, int y, int width, int height) {
         const uint ToolWindow = 0x00000080;
+        const uint NoActivate = 0x08000000;
         const uint OverlappedWindowVisible = 0x10CF0000;
-        IntPtr window = CreateWindowExW(ToolWindow, "STATIC", "LightLaunchpad committed evidence candidate", OverlappedWindowVisible, x, y, width, height, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        // A pixel-only desktop delta must not trigger Spotlight's lost-focus
+        // close animation while its committed evidence is being observed.
+        IntPtr window = CreateWindowExW(ToolWindow | NoActivate, "STATIC", "LightLaunchpad committed evidence candidate", OverlappedWindowVisible, x, y, width, height, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (window != IntPtr.Zero) UpdateWindow(window);
         return window;
     }
@@ -728,6 +780,7 @@ public static class LightLaunchpadMaterialProbeNative {
     New-Item -ItemType Directory -Force -Path $llpStableSource | Out-Null
     $llpTrackedFiles = @(& git -C $llpRepoRoot ls-files)
     Assert-True ($LASTEXITCODE -eq 0 -and $llpTrackedFiles.Count -gt 0) 'Could not enumerate tracked source for the isolated stable build.'
+    $llpTrackedFiles = @($llpTrackedFiles + @('src/LightLaunchpad.NativeUi/BackdropBlur.cpp', 'src/LightLaunchpad.NativeUi/BackdropBlur.h', 'src/LightLaunchpad.NativeUi/HistoryPersistence.cpp', 'src/LightLaunchpad.NativeUi/HistoryPersistence.h', 'src/LightLaunchpad.NativeUi/GlassOptics.cpp', 'src/LightLaunchpad.NativeUi/GlassOptics.h', 'src/LightLaunchpad.NativeUi/GlassOptics.hlsl', 'src/LightLaunchpad.NativeUi/GlassOpticsShader.h', 'src/LightLaunchpad.NativeUi/BackdropCaptureRegion.h', 'src/LightLaunchpad.NativeUi/PhysicalCaptureRegion.h', 'src/LightLaunchpad.NativeUi/BlurPlan.h', 'src/LightLaunchpad.NativeUi/SpotlightAlpha.cpp', 'src/LightLaunchpad.NativeUi/SpotlightAlpha.h') | Select-Object -Unique)
     foreach ($llpRelativePath in $llpTrackedFiles) {
         $llpSourcePath = [System.IO.Path]::GetFullPath((Join-Path $llpRepoRoot $llpRelativePath))
         Assert-True ($llpSourcePath.StartsWith($llpRepoRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) 'Tracked source escaped the repository boundary.'

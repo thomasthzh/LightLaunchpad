@@ -31,6 +31,14 @@ struct AutoClickerStatus
     std::wstring label;
 };
 
+struct FocusTimerStatus
+{
+    bool active = false;
+    int remainingSeconds = 0;
+    std::wstring title;
+    std::wstring label;
+};
+
 // Pin an image file (PNG/JPG/BMP) onto the desktop as a frameless topmost floating window.
 // Supports drag to move, mouse wheel to zoom, Ctrl+wheel to adjust opacity, double-click/Esc to close.
 bool PinImageFileToScreen(const std::wstring& imagePath, POINT anchorScreen = {-1, -1});
@@ -61,6 +69,14 @@ bool StartAutoClicker(int intervalMs = 100, bool rightButton = false);
 void StopAutoClicker();
 bool ToggleAutoClicker();
 AutoClickerStatus GetAutoClickerStatus();
+
+// Focus countdown timer with top-right click-through HUD pill & completion chime.
+bool StartFocusTimer(int durationMinutes, const std::wstring& title = L"专注倒计时");
+void StopFocusTimer();
+FocusTimerStatus GetFocusTimerStatus();
+
+// Global system media / volume key injection (zero external dependencies).
+void SendMediaVirtualKey(WORD vk);
 
 // Unified builtin command executor registered into llp::hotwords::SetQuickToolExecutor.
 bool ExecuteBuiltinQuickTool(

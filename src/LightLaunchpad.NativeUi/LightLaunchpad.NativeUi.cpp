@@ -12,23 +12,27 @@
 #include <shobjidl.h>
 #include <shlwapi.h>
 #include <uxtheme.h>
+#include <wtsapi32.h>
 
 #include "LightLaunchpad.BuildIdentity.generated.h"
 #include "LightLaunchpad.Version.h"
 #include "AdaptiveEnvironment.h"
-#include "BackdropBlur.h"
 #include "Catalog.h"
 #include "EverythingBridge.h"
 #include "HistoryPersistence.h"
 #include "InputStats.h"
-#include "InputStatsPanel.h"
 #include "ClipboardHistory.h"
 #include "ClipboardOverlay.h"
 #include "Hotwords.h"
 #include "QuickTools.h"
+#include "core/CommandRegistry.h"
+#include "features/vault/VaultStore.h"
+#include "features/vault/VaultUiAndMonitor.h"
 #include "SettingsStudio.h"
 #include "InteractionState.h"
 #include "MaterialRenderer.h"
+#include "render/DynamicPill.h"
+#include "render/LiquidMaterialRenderer.h"
 #include "MotionTimeline.h"
 #include "OrganizationState.h"
 #include "Persistence.h"
@@ -104,10 +108,10 @@ constexpr int TrayKeepAwakeCommand = 1009;
 constexpr int TrayColorPickerCommand = 1010;
 constexpr int TrayClosePinsCommand = 1011;
 constexpr int TrayAutoClickerCommand = 1012;
+constexpr int TrayStopTimerCommand = 1013;
 constexpr int ClipboardHotkeyId = 2002;
 constexpr int AutoClickerHotkeyId = 2003;
 constexpr UINT_PTR InputStatsSaveTimerId = 109;
-constexpr UINT_PTR SettingsStatsRefreshTimerId = 110;
 constexpr int TrayOpenFolderCommand = 1005;
 constexpr int ItemLaunchCommand = 2001;
 constexpr int ItemOpenLocationCommand = 2002;
@@ -136,7 +140,6 @@ constexpr UINT WmCloseSettingsAfterApply = WM_APP + 79;
 constexpr UINT WmEverythingResults = WM_APP + 80;
 constexpr wchar_t MaterialProbeProperty[] = L"LightLaunchpad.MaterialProbe";
 constexpr wchar_t WindowClassName[] = LLP_WINDOW_CLASS_NAME_WIDE;
-constexpr wchar_t SettingsWindowClassName[] = L"LightLaunchpadNativeSettingsWindow";
 constexpr wchar_t TextInputWindowClassName[] = L"LightLaunchpadNativeTextInputWindow";
 constexpr wchar_t AppIconResourceName[] = L"IDI_APP";
 constexpr int SpotlightCornerRadius = 34;
@@ -188,66 +191,6 @@ struct WindowCompositionAttribData
 };
 
 using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttribData*);
-
-enum class SettingsControlId : int
-{
-    LaunchpadFolder = 3001,
-    Hotkey = 3002,
-    IconSize = 3003,
-    DisplayMode = 3004,
-    Language = 3005,
-    SpotlightWidth = 3006,
-    SpotlightHeight = 3007,
-    AppSpacing = 3008,
-    WheelSensitivity = 3009,
-    StartWithWindows = 3010,
-    Save = 3011,
-    Apply = 3012,
-    Cancel = 3013,
-    ResetSearchOnOpen = 3014,
-    DiagnosticsSummary = 3015,
-    FolderLabel = 3020,
-    HotkeyLabel = 3021,
-    IconSizeLabel = 3022,
-    DisplayModeLabel = 3023,
-    LanguageLabel = 3024,
-    SpotlightSizeLabel = 3025,
-    AppSpacingLabel = 3026,
-    WheelSensitivityLabel = 3027,
-    DiagnosticsLabel = 3028,
-    SpotlightSeparator = 3029,
-    Category = 3030,
-    Status = 3031,
-    Browse = 3032,
-    ShowRecentAndFavorites = 3033,
-    TrackLaunchHistory = 3034,
-    ReduceMotion = 3035,
-    ClearHistory = 3036,
-    CategoryAccessibilityLabel = 3037,
-    WidthAccessibilityLabel = 3038,
-    HeightAccessibilityLabel = 3039,
-    EnableEverythingSearch = 3040,
-    GlassPresetLabel = 3041,
-    GlassPreset = 3042,
-    GlassBlurLabel = 3043,
-    GlassBlur = 3044,
-    GlassTintLabel = 3045,
-    GlassTint = 3046,
-    GlassRefractionLabel = 3047,
-    GlassRefraction = 3048,
-    GlassRimLabel = 3049,
-    GlassRim = 3050,
-    MouseBiasLabel = 3051,
-    MouseBias = 3052,
-    EnableInputStats = 3053,
-    ClearInputStats = 3054,
-    InputStatsCanvas = 3055
-};
-
-int ControlId(SettingsControlId id)
-{
-    return static_cast<int>(id);
-}
 
 struct Settings
 {
@@ -760,7 +703,7 @@ bool SaveLayout();
 void RequestCatalogRefresh(DWORD testDelayMilliseconds = 0);
 void QueueItemIcon(LaunchItem& item);
 void ShowSettingsWindow();
-void LayoutSettingsWindow(HWND hwnd);
+void SearchTextChanged(HWND hwnd, bool erase);
 void AppendStartupLog(const wchar_t* stage, bool succeeded, const std::wstring& detail);
 void ShowWorkspaceContextMenu(POINT point);
 void RebuildFiltered();
@@ -1331,9 +1274,9 @@ void LoadSettings()
     loaded.glassBlurPercent = std::clamp(readInt("GlassBlurPercent", loaded.glassBlurPercent), 0, 100);
     loaded.glassTintPercent = std::clamp(readInt("GlassTintPercent", loaded.glassTintPercent), 0, 60);
     loaded.glassRefractionPx = std::clamp(readInt("GlassRefractionPx", loaded.glassRefractionPx), 0, 45);
-    loaded.glassRimPercent = std::clamp(readInt("GlassRimPercent", loaded.glassRimPercent), 0, 100);
+    loaded.glassRimPercent = std::clamp(readInt("GlassRimPercent", loaded.glassRimPercent), 0, 120);
     loaded.spotlightMouseBiasPercent = std::clamp(readInt("SpotlightMouseBiasPercent", loaded.spotlightMouseBiasPercent), 0, 100);
-    loaded.lastSettingsPage = std::clamp(readInt("LastSettingsPage", 0), 0, 5);
+    loaded.lastSettingsPage = std::clamp(readInt("LastSettingsPage", 0), 0, 6);
     g_settings = loaded;
     g_searchHistory.SetTrackingEnabled(g_settings.trackLaunchHistory);
 }
@@ -2405,6 +2348,7 @@ std::shared_ptr<const llp::material::SceneSnapshot> BuildMaterialSceneSnapshot(c
     snapshot->generation = ++g_materialSceneGeneration;
     snapshot->metrics = CurrentSceneMetrics(client);
     snapshot->policy = g_adaptivePolicy;
+    UpdateImeWindowPosition(g_hwnd);
     snapshot->search.displayText = g_searchInput.DisplayText();
     snapshot->search.caret = g_searchInput.DisplayCaret();
     snapshot->search.selectionStart = g_searchInput.SelectionStart();
@@ -2635,9 +2579,7 @@ void ApplyCatalogSnapshot(
                 : L"Search history is read-only; its existing file was preserved.");
     }
     g_searchHistory.SetTrackingEnabled(g_settings.trackLaunchHistory);
-    if (g_settingsHwnd)
-        EnableWindow(GetDlgItem(g_settingsHwnd, ControlId(SettingsControlId::ClearHistory)),
-            g_searchHistoryLoaded && g_searchHistoryWritable && !g_historyPersistence.PendingClearRequestId());
+    if (g_settingsHwnd) InvalidateRect(g_settingsHwnd, nullptr, FALSE);
     g_catalogStatus = snapshot.error.empty()
         ? L"Catalog snapshot published in " + std::to_wstring(snapshot.loadMilliseconds) + L" ms."
         : L"Catalog snapshot published with diagnostics: " + snapshot.error;
@@ -2740,7 +2682,9 @@ void RebuildSearchIndex()
 llp::stats::InputStatsStore g_inputStats;
 llp::hotwords::HotwordStore g_hotwords;
 std::vector<llp::hotwords::MatchResult> g_activeHotwordMatches;
-std::vector<llp::hotwords::WindowEntry> g_activeWindowMatches;
+llp::core::CommandRegistry g_commandRegistry;
+std::vector<llp::core::CommandCandidate> g_activeCommandMatches;
+std::vector<llp::clipboard::ClipItem> g_activeClipMatches;
 HBRUSH g_settingsBgBrush = nullptr;
 HBRUSH g_settingsCardBrush = nullptr;
 bool g_settingsThemeDark = false;
@@ -2812,56 +2756,70 @@ void RebuildFiltered()
     g_filterScores.assign(g_items.size(), 0);
     const std::wstring query = SearchCommittedText();
     g_activeHotwordMatches.clear();
-    g_activeWindowMatches.clear();
-    const bool windowSwitchMode = IsSpotlightMode() && query.size() >= 2 && (query[0] == L'w' || query[0] == L'W') && query[1] == L' ';
-    if (windowSwitchMode)
+    g_activeCommandMatches.clear();
+    g_activeClipMatches.clear();
+    const bool clipSearchMode = IsSpotlightMode() && query.size() >= 3 &&
+        (query[0] == L'c' || query[0] == L'C') && (query[1] == L'b' || query[1] == L'B') && query[2] == L' ';
+    bool exclusiveCommandMode = false;
+    if (IsSpotlightMode() && !clipSearchMode && !query.empty())
     {
-        g_activeWindowMatches = llp::hotwords::EnumerateSwitchableWindows(query.substr(2), g_hwnd);
-        for (size_t wi = 0; wi < g_activeWindowMatches.size(); ++wi)
+        llp::core::QueryContext qctx;
+        qctx.rawQuery = query;
+        qctx.isSpotlight = true;
+        qctx.isChinese = IsChineseLanguage(g_settings.language);
+        qctx.allowNoPrefixHotwords = g_settings.enableHotwordsNoPrefix;
+        qctx.allowCalculator = g_settings.enableInlineCalculator;
+        qctx.hostHwnd = g_hwnd;
+        qctx.targetExternalHwnd = g_lastExternalForegroundHwnd;
+        g_activeCommandMatches = g_commandRegistry.DispatchQuery(qctx, exclusiveCommandMode);
+        for (size_t ci = 0; ci < g_activeCommandMatches.size(); ++ci)
         {
-            const auto& win = g_activeWindowMatches[wi];
-            LaunchItem wItem;
-            wItem.displayName = win.title;
-            wItem.subtitle = (IsChineseLanguage(g_settings.language) ? L"[窗口切换]  " : L"[Switch Window]  ") + win.processName;
-            wItem.stableId = L"window:" + std::to_wstring(wi);
-            wItem.isExternalFile = true;
+            const auto& cand = g_activeCommandMatches[ci];
+            LaunchItem cItem;
+            cItem.displayName = cand.title;
+            cItem.subtitle = cand.subtitle;
+            cItem.stableId = L"cmd:" + std::to_wstring(ci);
+            cItem.isExternalFile = true;
             const int newIndex = static_cast<int>(g_items.size());
-            g_items.push_back(std::move(wItem));
-            g_filterScores.push_back(50000 - static_cast<int>(wi));
+            g_items.push_back(std::move(cItem));
+            g_filterScores.push_back(cand.score);
             g_filtered.push_back(newIndex);
         }
     }
-    const bool explicitHotwordPrefix = !windowSwitchMode && IsSpotlightMode() && !query.empty() && (query[0] == L'>' || query[0] == L':' || query[0] == L'：');
-    if (IsSpotlightMode() && !query.empty())
+    if (clipSearchMode)
+    {
+        g_activeClipMatches = g_clipboardStore.Query(query.substr(3), llp::clipboard::FilterTab::All);
+        if (g_activeClipMatches.size() > 12) g_activeClipMatches.resize(12);
+        for (size_t ci = 0; ci < g_activeClipMatches.size(); ++ci)
+        {
+            const auto& clip = g_activeClipMatches[ci];
+            LaunchItem cItem;
+            cItem.displayName = clip.preview;
+            cItem.subtitle = (IsChineseLanguage(g_settings.language) ? L"[剪贴板]  " : L"[Clipboard]  ")
+                + (clip.sourceApp.empty() ? L"History" : clip.sourceApp) + Text(L"  ·  Enter to copy", L"  ·  按 Enter 复制");
+            cItem.stableId = L"clip:" + std::to_wstring(ci);
+            cItem.isExternalFile = true;
+            const int newIndex = static_cast<int>(g_items.size());
+            g_items.push_back(std::move(cItem));
+            g_filterScores.push_back(50000 - static_cast<int>(ci));
+            g_filtered.push_back(newIndex);
+        }
+    }
+    const bool specialPrefixMode = exclusiveCommandMode || clipSearchMode;
+    const bool explicitHotwordPrefix = !specialPrefixMode && IsSpotlightMode() && !query.empty() && (query[0] == L'>' || query[0] == L':' || query[0] == L'：');
+    if (IsSpotlightMode() && !specialPrefixMode && !query.empty())
     {
         g_activeHotwordMatches = g_hotwords.MatchQuery(query, g_settings.enableHotwordsNoPrefix);
     }
-    const auto calcResult = (IsSpotlightMode() && g_settings.enableInlineCalculator && !explicitHotwordPrefix)
-        ? llp::hotwords::EvaluateInlineCalculator(query)
-        : llp::hotwords::CalcResult{};
-
-    const auto everythingParsed = (IsSpotlightMode() && !explicitHotwordPrefix && !calcResult.valid)
+    const auto everythingParsed = (IsSpotlightMode() && !explicitHotwordPrefix && !specialPrefixMode)
         ? llp::everything::ParseSpotlightQuery(query)
         : llp::everything::ParsedQuery{};
-
-    if (calcResult.valid)
-    {
-        LaunchItem calcItem;
-        calcItem.displayName = L"= " + calcResult.displayValue;
-        calcItem.subtitle = calcResult.expression + Text(L"  ·  Press Enter to copy result", L"  ·  按 Enter 复制结果到剪贴板");
-        calcItem.stableId = L"calc:" + calcResult.copyValue;
-        calcItem.isExternalFile = true;
-        const int newIndex = static_cast<int>(g_items.size());
-        g_items.push_back(std::move(calcItem));
-        g_filterScores.push_back(99999);
-        g_filtered.push_back(newIndex);
-    }
 
     if (query.empty() && !IsSpotlightMode())
     {
         for (int itemIndex = 0; itemIndex < static_cast<int>(g_items.size()); ++itemIndex) g_filtered.push_back(itemIndex);
     }
-    else if (!windowSwitchMode && !explicitHotwordPrefix && (!IsSpotlightMode() || everythingParsed.mode != llp::everything::QueryMode::FilesOnly))
+    else if (!specialPrefixMode && !explicitHotwordPrefix && (!IsSpotlightMode() || everythingParsed.mode != llp::everything::QueryMode::FilesOnly))
     {
         llp::search::QueryOptions options;
         options.spotlight = IsSpotlightMode();
@@ -4582,9 +4540,7 @@ void HandleShellBrokerResult(LPARAM lParam)
                     : Text(L"History could not be cleared. Prior history was kept.", L"无法清除历史，原历史已保留。");
                 if (g_settingsHwnd)
                 {
-                    SetWindowTextW(GetDlgItem(g_settingsHwnd, ControlId(SettingsControlId::Status)), g_settingsStatus.c_str());
-                    EnableWindow(GetDlgItem(g_settingsHwnd, ControlId(SettingsControlId::ClearHistory)), TRUE);
-                    LayoutSettingsWindow(g_settingsHwnd);
+                    InvalidateRect(g_settingsHwnd, nullptr, FALSE);
                 }
                 break;
             }
@@ -4973,31 +4929,30 @@ LONG ReadImeCompositionCursor(HWND hwnd)
 void UpdateSearchComposition(HWND hwnd, LPARAM compositionFlags)
 {
     ActivateSearchInput();
-
+    bool textChanged = false;
     if (compositionFlags & GCS_RESULTSTR)
     {
         const std::wstring result = ReadImeCompositionString(hwnd, GCS_RESULTSTR);
         if (!g_searchInput.IsComposing()) g_searchInput.BeginComposition();
-        if (g_searchInput.CommitComposition(result))
-        {
-            g_scrollOffset = 0;
-            RebuildFiltered();
-        }
-        RequestSearchRepaint(hwnd, true);
-        g_searchAccessibility.NotifyTextChanged();
-        g_searchAccessibility.NotifySelectionChanged();
-        return;
+        if (g_searchInput.CommitComposition(result)) g_scrollOffset = 0;
+        textChanged = true;
     }
-
     if (compositionFlags & GCS_COMPSTR)
     {
-        const auto composition = ReadImeCompositionString(hwnd, GCS_COMPSTR);
-        g_searchInput.UpdateComposition(composition, static_cast<size_t>(ReadImeCompositionCursor(hwnd)));
-        RebuildFiltered();
-        RequestSearchRepaint(hwnd, false);
-        g_searchAccessibility.NotifyTextChanged();
-        g_searchAccessibility.NotifySelectionChanged();
+        if ((compositionFlags & GCS_RESULTSTR) && !g_searchInput.IsComposing())
+            g_searchInput.BeginComposition(true);
+        g_searchInput.UpdateComposition(ReadImeCompositionString(hwnd, GCS_COMPSTR),
+            static_cast<size_t>(ReadImeCompositionCursor(hwnd)));
+        textChanged = true;
     }
+    else if ((compositionFlags & GCS_CURSORPOS) && g_searchInput.IsComposing())
+        g_searchInput.UpdateComposition(g_searchInput.CompositionText(), static_cast<size_t>(ReadImeCompositionCursor(hwnd)));
+    else if (!textChanged) return;
+    if (textChanged) RebuildFiltered();
+    UpdateImeWindowPosition(hwnd);
+    RequestSearchRepaint(hwnd, (compositionFlags & GCS_RESULTSTR) != 0);
+    if (textChanged) g_searchAccessibility.NotifyTextChanged();
+    g_searchAccessibility.NotifySelectionChanged();
 }
 
 bool IsSpotlightMode()
@@ -5158,78 +5113,11 @@ int CountSpotlightSelfCaptureMarkerPixels(
     return count;
 }
 
-bool CaptureSpotlightBackdrop(const RECT& windowRect)
+bool CaptureSpotlightBackdrop(const RECT&)
 {
+    // Desktop sampling belongs to liquidDX11. Retire any old CPU capture.
     ReleaseSpotlightBackdrop();
-
-    const int width = std::max(1, static_cast<int>(windowRect.right - windowRect.left));
-    const int height = std::max(1, static_cast<int>(windowRect.bottom - windowRect.top));
-
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return false;
-
-    BITMAPINFO info = {};
-    info.bmiHeader.biSize = sizeof(info.bmiHeader);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    HDC captureDc = CreateCompatibleDC(screenDc);
-    void* bits = nullptr;
-    HBITMAP bitmap = CreateDIBSection(screenDc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!captureDc || !bitmap || !bits)
-    {
-        if (bitmap) DeleteObject(bitmap);
-        if (captureDc) DeleteDC(captureDc);
-        ReleaseDC(nullptr, screenDc);
-        return false;
-    }
-
-    HGDIOBJ oldBitmap = SelectObject(captureDc, bitmap);
-    const BOOL copied = BitBlt(
-        captureDc,
-        0,
-        0,
-        width,
-        height,
-        screenDc,
-        windowRect.left,
-        windowRect.top,
-        SRCCOPY | CAPTUREBLT);
-    ReleaseDC(nullptr, screenDc);
-
-    if (!copied)
-    {
-        SelectObject(captureDc, oldBitmap);
-        DeleteObject(bitmap);
-        DeleteDC(captureDc);
-        return false;
-    }
-
-    g_spotlightBackdrop.width = width;
-    g_spotlightBackdrop.height = height;
-    g_spotlightBackdrop.dc = captureDc;
-    g_spotlightBackdrop.bitmap = bitmap;
-    g_spotlightBackdrop.oldBitmap = oldBitmap;
-    g_spotlightBackdrop.bits = bits;
-    if (g_spotlightSelfCaptureEvidence.active)
-    {
-        g_spotlightSelfCaptureEvidence.captured = true;
-        g_spotlightSelfCaptureEvidence.mainMarkerPixels = CountSpotlightSelfCaptureMarkerPixels(
-            windowRect,
-            g_spotlightSelfCaptureEvidence.mainMarker,
-            0x00FF00FFu);
-        g_spotlightSelfCaptureEvidence.settingsMarkerPixels = CountSpotlightSelfCaptureMarkerPixels(
-            windowRect,
-            g_spotlightSelfCaptureEvidence.settingsMarker,
-            0x0000FF00u);
-    }
-    llp::backdrop::Blur(
-        reinterpret_cast<std::uint32_t*>(g_spotlightBackdrop.bits), width, height, 12);
-    g_spotlightLayerDirty = true;
-    return true;
+    return false;
 }
 
 UINT DpiForMonitor(HMONITOR monitor)
@@ -5485,8 +5373,23 @@ llp::material::FailureReason MaterialForcedFailureFromCommandLine()
     return llp::material::FailureReason::None;
 }
 
+void SyncLiquidRendererSettingsFromConfig()
+{
+    llp::material::SetLiquidSpotlightMode(IsSpotlightMode());
+    llp::material::SetLiquidGlassSettings({
+        std::clamp(g_settings.glassBlurPercent, 0, 100) / 100.0f,
+        std::clamp(g_settings.glassTintPercent, 0, 60) / 100.0f,
+        static_cast<float>(std::clamp(g_settings.glassRefractionPx, 0, 45)),
+        std::clamp(g_settings.glassRimPercent, 0, 120) / 100.0f });
+    llp::material::SetLiquidSpotlightCaptions({
+        Text(L"Search applications", L"搜索应用"),
+        Text(L"Type to search", L"输入应用名称开始搜索"),
+        Text(L"No matching applications", L"没有找到匹配的应用") });
+}
+
 llp::material::ShowRequest CurrentMaterialShowRequest(std::uint64_t requiredSceneGeneration)
 {
+    SyncLiquidRendererSettingsFromConfig();
     llp::material::ShowRequest request;
     RECT windowRect = {};
     GetWindowRect(g_hwnd, &windowRect);
@@ -5762,7 +5665,11 @@ void ShowNativeUi()
     {
         DWORD fgPid = 0;
         GetWindowThreadProcessId(fg, &fgPid);
-        if (fgPid != 0 && fgPid != GetCurrentProcessId()) g_lastExternalForegroundHwnd = fg;
+        if (fgPid != 0 && fgPid != GetCurrentProcessId() && !llp::vault::IsSystemShellWindow(fg))
+        {
+            g_lastExternalForegroundHwnd = fg;
+            llp::vault::LoginMonitor::CaptureContextBeforeSpotlight(fg);
+        }
     }
     const double now = MotionNowMs();
     const bool measureOpen = g_spotlightFlowProbe.active && IsSpotlightMode();
@@ -5928,21 +5835,52 @@ void LaunchItemAtFilteredIndex(int filteredIndex)
 {
     if (filteredIndex < 0 || filteredIndex >= static_cast<int>(g_filtered.size())) return;
     auto& item = g_items[g_filtered[filteredIndex]];
-    if (item.stableId.rfind(L"window:", 0) == 0)
+    if (item.stableId.rfind(L"cmd:", 0) == 0)
     {
-        const size_t wi = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 7, nullptr, 10));
-        if (wi < g_activeWindowMatches.size())
+        const size_t ci = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 4, nullptr, 10));
+        if (ci < g_activeCommandMatches.size())
         {
-            HWND target = g_activeWindowMatches[wi].hwnd;
+            const auto cand = g_activeCommandMatches[ci];
+            if (!cand.fillQueryText.empty())
+            {
+                g_searchInput.SetText(cand.fillQueryText);
+                g_spotlightState.Open();
+                g_searchInputActive = true;
+                SearchTextChanged(g_hwnd, true);
+                return;
+            }
             HideNativeUi();
-            llp::hotwords::ActivateWindow(target);
+            llp::core::QueryContext qctx;
+            qctx.rawQuery = SearchCommittedText();
+            qctx.isSpotlight = true;
+            qctx.isChinese = IsChineseLanguage(g_settings.language);
+            qctx.hostHwnd = g_hwnd;
+            qctx.targetExternalHwnd = g_lastExternalForegroundHwnd;
+            std::wstring statusOut;
+            if (cand.execute) cand.execute(qctx, statusOut);
+            if (!statusOut.empty()) g_settingsStatus = statusOut;
+            if (cand.requestOpenStats)
+            {
+                g_settings.lastSettingsPage = 5;
+                ShowSettingsWindow();
+            }
+            else if (cand.requestOpenSettings)
+            {
+                g_settings.lastSettingsPage = 0;
+                ShowSettingsWindow();
+            }
         }
         return;
     }
-    if (item.stableId.rfind(L"calc:", 0) == 0)
+    if (item.stableId.rfind(L"clip:", 0) == 0)
     {
-        llp::hotwords::CopyTextToClipboard(g_hwnd, item.stableId.substr(5));
-        HideNativeUi();
+        const size_t ci = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 5, nullptr, 10));
+        if (ci < g_activeClipMatches.size())
+        {
+            const auto clip = g_activeClipMatches[ci];
+            HideNativeUi();
+            g_clipboardStore.RestoreToSystemClipboard(g_hwnd, clip, false);
+        }
         return;
     }
     if (item.stableId.rfind(L"hotword:", 0) == 0)
@@ -6760,7 +6698,7 @@ void RenderLaunchpadBackdropDirect2D(ID2D1DCRenderTarget* target, const RECT& cl
 
 void DrawGlassBackground(ID2D1DCRenderTarget* target, const RECT& client)
 {
-    if (g_adaptivePolicy.solidSurface)
+    if (g_adaptivePolicy.solidSurface || IsSpotlightMode())
     {
         if (IsSpotlightMode()) target->Clear(D2DColor(SpotlightTransparentKey));
         ID2D1SolidColorBrush* surface = nullptr;
@@ -6874,7 +6812,7 @@ void RenderSpotlightGlassGdi(HDC dc, const RECT& client)
 void DrawGlassBackground(HDC dc, const RECT& client)
 {
     const bool spotlight = IsSpotlightMode();
-    if (g_adaptivePolicy.solidSurface)
+    if (g_adaptivePolicy.solidSurface || spotlight)
     {
         const int saved = SaveDC(dc);
         HBRUSH transparent = CreateSolidBrush(SpotlightTransparentKey);
@@ -7751,8 +7689,9 @@ void DrawSearchCaret(HDC dc, const RECT& textRect, int prefixWidth)
 
 void DrawSearchSurface(ID2D1DCRenderTarget* target, const RECT& client)
 {
-    const RECT searchRect = SearchRect(client);
-    const RECT textRect = SearchTextRect(searchRect);
+    const auto metrics = CurrentSceneMetrics(client);
+    const RECT searchRect = WinMetricsRect(metrics.search);
+    const RECT textRect = WinMetricsRect(metrics.searchText);
     DrawSearchGlassSurface(target, searchRect, g_searchInputActive);
     if (IsSpotlightBaseLayerPass()) return;
     const std::wstring displayText = SearchDisplayText();
@@ -7810,9 +7749,10 @@ void DrawSearchSurface(ID2D1DCRenderTarget* target, const RECT& client)
 
 void DrawSearchSurface(HDC dc, const RECT& client)
 {
-    HFONT searchFont = CreateFontW(ScaleTextDip(26), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    const RECT searchRect = SearchRect(client);
-    const RECT textRect = SearchTextRect(searchRect);
+    const auto metrics = CurrentSceneMetrics(client);
+    HFONT searchFont = CreateFontW(-metrics.searchFontPx, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    const RECT searchRect = WinMetricsRect(metrics.search);
+    const RECT textRect = WinMetricsRect(metrics.searchText);
     DrawSearchGlassSurface(dc, searchRect, g_searchInputActive);
     if (IsSpotlightBaseLayerPass())
     {
@@ -8688,52 +8628,28 @@ void ReleaseSpotlightLayerBuffer()
 bool EnsureSpotlightLayerBuffer(int width, int height)
 {
     if (width <= 0 || height <= 0) return false;
-    if (g_spotlightLayerBuffer.baseDc
-        && g_spotlightLayerBuffer.fullDc
-        && g_spotlightLayerBuffer.baseBitmap
-        && g_spotlightLayerBuffer.fullBitmap
-        && g_spotlightLayerBuffer.baseBits
-        && g_spotlightLayerBuffer.fullBits
-        && g_spotlightLayerBuffer.width == width
-        && g_spotlightLayerBuffer.height == height)
-    {
-        return true;
-    }
-
+    if (g_spotlightLayerBuffer.fullDc && g_spotlightLayerBuffer.fullBitmap
+        && g_spotlightLayerBuffer.fullBits && g_spotlightLayerBuffer.width == width
+        && g_spotlightLayerBuffer.height == height) return true;
     ReleaseSpotlightLayerBuffer();
-
     BITMAPINFO info = {};
     info.bmiHeader.biSize = sizeof(info.bmiHeader);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biWidth = width; info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32;
     info.bmiHeader.biCompression = BI_RGB;
-
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return false;
-
-    g_spotlightLayerBuffer.baseDc = CreateCompatibleDC(screenDc);
-    g_spotlightLayerBuffer.fullDc = CreateCompatibleDC(screenDc);
-    g_spotlightLayerBuffer.baseBitmap = CreateDIBSection(screenDc, &info, DIB_RGB_COLORS, &g_spotlightLayerBuffer.baseBits, nullptr, 0);
-    g_spotlightLayerBuffer.fullBitmap = CreateDIBSection(screenDc, &info, DIB_RGB_COLORS, &g_spotlightLayerBuffer.fullBits, nullptr, 0);
-    ReleaseDC(nullptr, screenDc);
-
-    if (!g_spotlightLayerBuffer.baseDc
-        || !g_spotlightLayerBuffer.fullDc
-        || !g_spotlightLayerBuffer.baseBitmap
-        || !g_spotlightLayerBuffer.fullBitmap
-        || !g_spotlightLayerBuffer.baseBits
-        || !g_spotlightLayerBuffer.fullBits)
+    HDC screen = GetDC(nullptr);
+    if (!screen) return false;
+    g_spotlightLayerBuffer.fullDc = CreateCompatibleDC(screen);
+    g_spotlightLayerBuffer.fullBitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS,
+        &g_spotlightLayerBuffer.fullBits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    if (!g_spotlightLayerBuffer.fullDc || !g_spotlightLayerBuffer.fullBitmap || !g_spotlightLayerBuffer.fullBits)
     {
         ReleaseSpotlightLayerBuffer();
         return false;
     }
-
-    g_spotlightLayerBuffer.oldBaseBitmap = SelectObject(g_spotlightLayerBuffer.baseDc, g_spotlightLayerBuffer.baseBitmap);
     g_spotlightLayerBuffer.oldFullBitmap = SelectObject(g_spotlightLayerBuffer.fullDc, g_spotlightLayerBuffer.fullBitmap);
-    g_spotlightLayerBuffer.width = width;
-    g_spotlightLayerBuffer.height = height;
+    g_spotlightLayerBuffer.width = width; g_spotlightLayerBuffer.height = height;
     g_spotlightLayerDirty = true;
     return true;
 }
@@ -8845,43 +8761,33 @@ bool PaintIntoDib(HDC dc, const RECT& client, bool glassBaseOnly)
 bool PaintSpotlightLayeredWindow(bool repaint)
 {
     if (!g_hwnd || !IsSpotlightMode()) return false;
+    const auto state = g_materialRenderer.SnapshotDiagnostics();
+    if (!g_adaptivePolicy.solidSurface && state.failure == llp::material::FailureReason::None
+        && state.state != llp::material::LifecycleState::Fallback)
+        return PresentTransparentSpotlightDirectLayer();
 
-    RECT client = {};
-    GetClientRect(g_hwnd, &client);
-    const int width = std::max(1, static_cast<int>(client.right - client.left));
-    const int height = std::max(1, static_cast<int>(client.bottom - client.top));
+    RECT client = {}; GetClientRect(g_hwnd, &client);
+    const int width = std::max(1L, client.right), height = std::max(1L, client.bottom);
     if (!EnsureSpotlightLayerBuffer(width, height)) return false;
-
-    if (repaint || g_spotlightLayerDirty)
+    if (repaint || g_spotlightLayerDirty || g_spotlightLayerBuffer.directPixelsTransparent)
     {
-        const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * sizeof(DWORD);
-        std::memset(g_spotlightLayerBuffer.baseBits, 0, bytes);
-        std::memset(g_spotlightLayerBuffer.fullBits, 0, bytes);
-
-        PaintIntoDib(g_spotlightLayerBuffer.baseDc, client, true);
+        std::memset(g_spotlightLayerBuffer.fullBits, 0, static_cast<size_t>(width) * height * sizeof(DWORD));
         PaintIntoDib(g_spotlightLayerBuffer.fullDc, client, false);
-        ApplySpotlightPerPixelAlpha(
-            reinterpret_cast<DWORD*>(g_spotlightLayerBuffer.baseBits),
-            reinterpret_cast<DWORD*>(g_spotlightLayerBuffer.fullBits),
-            width,
-            height);
-        StampSpotlightOwnershipProbe(
-            reinterpret_cast<DWORD*>(g_spotlightLayerBuffer.fullBits),
-            width,
-            height);
+        llp::spotlight::AlphaParameters alpha;
+        alpha.cornerRadiusPx = ScaleDip(SpotlightCornerRadius);
+        alpha.glassAlpha = 255;
+        auto* pixels = reinterpret_cast<std::uint32_t*>(g_spotlightLayerBuffer.fullBits);
+        llp::spotlight::ApplyAlpha(pixels, pixels, width, height, alpha);
         g_spotlightLayerDirty = false;
     }
-
-    RECT windowRect = {};
-    GetWindowRect(g_hwnd, &windowRect);
-    POINT dst = { windowRect.left, windowRect.top };
-    POINT src = { 0, 0 };
+    RECT window = {}; GetWindowRect(g_hwnd, &window);
+    POINT destination = { window.left, window.top }, source = { 0, 0 };
     SIZE size = { width, height };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, g_spotlightPaintOpacity, AC_SRC_ALPHA };
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return false;
-    const BOOL updated = UpdateLayeredWindow(g_hwnd, screenDc, &dst, &size, g_spotlightLayerBuffer.fullDc, &src, 0, &blend, ULW_ALPHA);
-    ReleaseDC(nullptr, screenDc);
+    HDC screen = GetDC(nullptr); if (!screen) return false;
+    const BOOL updated = UpdateLayeredWindow(g_hwnd, screen, &destination, &size,
+        g_spotlightLayerBuffer.fullDc, &source, 0, &blend, ULW_ALPHA);
+    ReleaseDC(nullptr, screen);
     if (updated) g_spotlightLayerBuffer.directPixelsTransparent = false;
     return updated != FALSE;
 }
@@ -8889,65 +8795,20 @@ bool PaintSpotlightLayeredWindow(bool repaint)
 bool PresentTransparentSpotlightDirectLayer()
 {
     if (!g_hwnd || !IsSpotlightMode()) return false;
-
-    if (SpotlightTransparentTransitionFailureProbeEnabled()
-        && !g_spotlightDirectTransitionFailureEvidence.injected)
-    {
-        g_spotlightDirectTransitionFailureEvidence.injected = true;
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return false;
-    }
-
-    RECT client = {};
-    GetClientRect(g_hwnd, &client);
-    const int width = std::max(1, static_cast<int>(client.right - client.left));
-    const int height = std::max(1, static_cast<int>(client.bottom - client.top));
+    RECT client = {}; GetClientRect(g_hwnd, &client);
+    const int width = std::max(1L, client.right), height = std::max(1L, client.bottom);
     if (!EnsureSpotlightLayerBuffer(width, height)) return false;
     if (g_spotlightLayerBuffer.directPixelsTransparent) return true;
-
-    BITMAPINFO info = {};
-    info.bmiHeader.biSize = sizeof(info.bmiHeader);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return false;
-    HDC transparentDc = CreateCompatibleDC(screenDc);
-    void* transparentBits = nullptr;
-    HBITMAP transparentBitmap = CreateDIBSection(
-        screenDc, &info, DIB_RGB_COLORS, &transparentBits, nullptr, 0);
-    if (!transparentDc || !transparentBitmap || !transparentBits)
-    {
-        if (transparentBitmap) DeleteObject(transparentBitmap);
-        if (transparentDc) DeleteDC(transparentDc);
-        ReleaseDC(nullptr, screenDc);
-        return false;
-    }
-
-    HGDIOBJ oldBitmap = SelectObject(transparentDc, transparentBitmap);
-    // User32 hit-tests this layered bitmap, not the visible DComp surface.
-    // Alpha zero would let real mouse input pass through the entire glass.
-    // Keep only a minimal rounded input mask; retain the original fallback
-    // buffers until UpdateLayeredWindow succeeds, including on failure.
-    llp::spotlight::FillCompositionHitMask(
-        reinterpret_cast<std::uint32_t*>(transparentBits), width, height,
-        ScaleDip(SpotlightCornerRadius));
-    RECT windowRect = {};
-    GetWindowRect(g_hwnd, &windowRect);
-    POINT dst = { windowRect.left, windowRect.top };
-    POINT src = { 0, 0 };
+    llp::spotlight::FillCompositionHitMask(reinterpret_cast<std::uint32_t*>(g_spotlightLayerBuffer.fullBits),
+        width, height, ScaleDip(SpotlightCornerRadius));
+    RECT window = {}; GetWindowRect(g_hwnd, &window);
+    POINT destination = { window.left, window.top }, source = { 0, 0 };
     SIZE size = { width, height };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    const BOOL updated = UpdateLayeredWindow(
-        g_hwnd, screenDc, &dst, &size, transparentDc, &src, 0, &blend, ULW_ALPHA);
-
-    SelectObject(transparentDc, oldBitmap);
-    DeleteObject(transparentBitmap);
-    DeleteDC(transparentDc);
-    ReleaseDC(nullptr, screenDc);
+    HDC screen = GetDC(nullptr); if (!screen) return false;
+    const BOOL updated = UpdateLayeredWindow(g_hwnd, screen, &destination, &size,
+        g_spotlightLayerBuffer.fullDc, &source, 0, &blend, ULW_ALPHA);
+    ReleaseDC(nullptr, screen);
     if (updated) g_spotlightLayerBuffer.directPixelsTransparent = true;
     return updated != FALSE;
 }
@@ -9166,492 +9027,6 @@ std::wstring GetControlText(HWND hwnd, int controlId, int maxChars = 2048)
     return value;
 }
 
-void SetControlText(HWND hwnd, SettingsControlId id, const std::wstring& value)
-{
-    SetDlgItemTextW(hwnd, ControlId(id), value.c_str());
-}
-
-HFONT UiFont()
-{
-    if (!g_uiFont)
-    {
-        g_uiFont = CreateFontW(-llp::geometry::ScaleTextDip(16, static_cast<int>(g_settingsDpi), g_adaptivePolicy.textScalePercent), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    }
-    return g_uiFont;
-}
-
-HWND ApplyControlFont(HWND control)
-{
-    if (control)
-    {
-        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(UiFont()), TRUE);
-        SetWindowTheme(control, L"Explorer", nullptr);
-    }
-    return control;
-}
-
-LRESULT CALLBACK HotkeyEditSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR data)
-{
-    (void)subclassId;
-    (void)data;
-
-    switch (message)
-    {
-    case WM_GETDLGCODE:
-        if (lParam)
-        {
-            const auto* key = reinterpret_cast<const MSG*>(lParam);
-            if (key->wParam == VK_TAB || key->wParam == VK_ESCAPE || key->wParam == VK_RETURN) return 0;
-        }
-        return DLGC_WANTALLKEYS;
-    case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
-    {
-        const std::wstring hotkey = FormatHotkeyFromKeyPress(wParam);
-        if (!hotkey.empty())
-        {
-            SetWindowTextW(hwnd, hotkey.c_str());
-            SendMessageW(hwnd, EM_SETSEL, hotkey.size(), hotkey.size());
-            return 0;
-        }
-        break;
-    }
-    case WM_NCDESTROY:
-        RemoveWindowSubclass(hwnd, HotkeyEditSubclassProc, HotkeyEditSubclassId);
-        break;
-    }
-
-    return DefSubclassProc(hwnd, message, wParam, lParam);
-}
-
-HWND CreateSettingsLabel(HWND parent, SettingsControlId id, int x, int y)
-{
-    return ApplyControlFont(CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE, x, y + 5, 150, 24, parent, reinterpret_cast<HMENU>(ControlId(id)), g_instance, nullptr));
-}
-
-HWND CreateSettingsEdit(HWND parent, SettingsControlId id, int x, int y, int width)
-{
-    HWND edit = ApplyControlFont(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, x, y, width, 26, parent, reinterpret_cast<HMENU>(ControlId(id)), g_instance, nullptr));
-    if (id == SettingsControlId::Hotkey && edit)
-    {
-        SetWindowSubclass(edit, HotkeyEditSubclassProc, HotkeyEditSubclassId, 0);
-    }
-    return edit;
-}
-
-HWND CreateSettingsCombo(HWND parent, SettingsControlId id, int x, int y, int width)
-{
-    return ApplyControlFont(CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, x, y, width, 140, parent, reinterpret_cast<HMENU>(ControlId(id)), g_instance, nullptr));
-}
-
-void ResetDisplayModeCombo(HWND hwnd, const std::wstring& language)
-{
-    HWND combo = GetDlgItem(hwnd, ControlId(SettingsControlId::DisplayMode));
-    const int current = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(IsChineseLanguage(language) ? L"启动台" : L"Launchpad"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(IsChineseLanguage(language) ? L"聚焦" : L"Spotlight"));
-    SendMessageW(combo, CB_SETCURSEL, current == 1 ? 1 : 0, 0);
-}
-
-void ResetLanguageCombo(HWND hwnd)
-{
-    HWND combo = GetDlgItem(hwnd, ControlId(SettingsControlId::Language));
-    const int current = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"English"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"中文"));
-    SendMessageW(combo, CB_SETCURSEL, current == 1 ? 1 : 0, 0);
-}
-
-void ResetIconSizeCombo(HWND hwnd, const std::wstring& language)
-{
-    HWND combo = GetDlgItem(hwnd, ControlId(SettingsControlId::IconSize));
-    const int current = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(IsChineseLanguage(language) ? L"小" : L"Small"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(IsChineseLanguage(language) ? L"中" : L"Medium"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(IsChineseLanguage(language) ? L"大" : L"Large"));
-    SendMessageW(combo, CB_SETCURSEL, current >= 0 ? current : 1, 0);
-}
-
-void SetIconSizeSelection(HWND hwnd)
-{
-    const int index = g_settings.iconSize <= 44
-        ? 0
-        : (g_settings.iconSize >= 64 ? 2 : 1);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::IconSize), CB_SETCURSEL, index, 0);
-}
-
-std::wstring SettingsWindowLanguage(HWND hwnd)
-{
-    HWND combo = GetDlgItem(hwnd, ControlId(SettingsControlId::Language));
-    const int index = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
-    return index == 1 ? L"Chinese" : L"English";
-}
-
-const wchar_t* SettingsText(HWND hwnd, const wchar_t* english, const wchar_t* chinese)
-{
-    return IsChineseLanguage(SettingsWindowLanguage(hwnd)) ? chinese : english;
-}
-
-int GlassPresetIndex(const std::wstring& preset)
-{
-    if (ContainsIgnoreCase(preset, L"Frosted")) return 1;
-    if (ContainsIgnoreCase(preset, L"Tinted")) return 2;
-    if (ContainsIgnoreCase(preset, L"Custom")) return 3;
-    return 0;
-}
-
-std::wstring GlassPresetNameFromIndex(int index)
-{
-    if (index == 1) return L"Frosted";
-    if (index == 2) return L"Tinted";
-    if (index == 3) return L"Custom";
-    return L"Crystal";
-}
-
-void ApplyGlassPresetValues(Settings& s, int presetIndex)
-{
-    s.glassPreset = GlassPresetNameFromIndex(presetIndex);
-    if (presetIndex == 0) { s.glassBlurPercent = 6; s.glassTintPercent = 2; s.glassRefractionPx = 30; s.glassRimPercent = 95; }
-    else if (presetIndex == 1) { s.glassBlurPercent = 34; s.glassTintPercent = 10; s.glassRefractionPx = 20; s.glassRimPercent = 75; }
-    else if (presetIndex == 2) { s.glassBlurPercent = 62; s.glassTintPercent = 24; s.glassRefractionPx = 14; s.glassRimPercent = 60; }
-}
-
-void ResetGlassPresetCombo(HWND hwnd, const std::wstring& language)
-{
-    HWND combo = GetDlgItem(hwnd, ControlId(SettingsControlId::GlassPreset));
-    if (!combo) return;
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    if (IsChineseLanguage(language))
-    {
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"清澈水滴 (Crystal)"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"柔焦冰晶 (Frosted)"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"深雾磨砂 (Tinted)"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自定义 (Custom)"));
-    }
-    else
-    {
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Crystal (Ultra-clear)"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Frosted (Balanced)"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Tinted (Deep Frost)"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Custom"));
-    }
-    SendMessageW(combo, CB_SETCURSEL, GlassPresetIndex(g_settings.glassPreset), 0);
-}
-
-void ApplyLanguageToSettingsWindow(HWND hwnd)
-{
-    const auto language = SettingsWindowLanguage(hwnd);
-    SetWindowTextW(hwnd, IsChineseLanguage(language) ? L"LightLaunchpad 设置" : L"LightLaunchpad Settings");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::FolderLabel), IsChineseLanguage(language) ? L"启动台文件夹" : L"Launchpad folder");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::HotkeyLabel), IsChineseLanguage(language) ? L"快捷键" : L"Hotkey");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::IconSizeLabel), IsChineseLanguage(language) ? L"APP 大小" : L"App size");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::DisplayModeLabel), IsChineseLanguage(language) ? L"打开方式" : L"Open mode");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::LanguageLabel), IsChineseLanguage(language) ? L"语言" : L"Language");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::SpotlightSizeLabel), IsChineseLanguage(language) ? L"聚焦窗口大小" : L"Spotlight size");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::AppSpacingLabel), IsChineseLanguage(language) ? L"APP 间距" : L"App spacing");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::WheelSensitivityLabel), IsChineseLanguage(language) ? L"滚轮灵敏度" : L"Wheel sensitivity");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::StartWithWindows), IsChineseLanguage(language) ? L"随 Windows 启动" : L"Start with Windows");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::ResetSearchOnOpen), IsChineseLanguage(language) ? L"打开时清空搜索栏" : L"Reset search on open");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::DiagnosticsLabel), IsChineseLanguage(language) ? L"关于与诊断" : L"About & Diagnostics");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::Save), IsChineseLanguage(language) ? L"完成" : L"Done");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::Apply), IsChineseLanguage(language) ? L"保存更改" : L"Save changes");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::Cancel), IsChineseLanguage(language) ? L"关闭" : L"Close");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::Browse), IsChineseLanguage(language) ? L"浏览…" : L"Browse…");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::ShowRecentAndFavorites), IsChineseLanguage(language) ? L"空搜索显示最近使用与收藏" : L"Show recent apps and favorites when search is empty");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::TrackLaunchHistory), IsChineseLanguage(language) ? L"在本机记录启动历史" : L"Keep launch history on this device");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::ReduceMotion), IsChineseLanguage(language) ? L"减少动态效果（始终尊重系统设置）" : L"Reduce motion (system preference is always respected)");
-    const bool evRunning = llp::everything::IsEverythingRunning();
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::EnableEverythingSearch),
-        IsChineseLanguage(language)
-            ? (evRunning ? L"启用 Everything 全盘文件搜索（已连接）" : L"启用 Everything 全盘文件搜索（未检测到标准版）")
-            : (evRunning ? L"Enable Everything file search (Connected)" : L"Enable Everything file search (Not detected)"));
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::GlassPresetLabel), IsChineseLanguage(language) ? L"液态玻璃模式预设" : L"Liquid Glass preset");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::GlassBlurLabel), IsChineseLanguage(language) ? L"玻璃模糊度 (0–100%)" : L"Glass blur (0–100%)");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::GlassTintLabel), IsChineseLanguage(language) ? L"玻璃雾度 / 着色 (0–60%)" : L"Glass tint / haze (0–60%)");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::GlassRefractionLabel), IsChineseLanguage(language) ? L"边缘折射强度 (0–45 px)" : L"Edge refraction (0–45 px)");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::GlassRimLabel), IsChineseLanguage(language) ? L"镜面边缘高光 (0–100%)" : L"Specular rim light (0–100%)");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::MouseBiasLabel), IsChineseLanguage(language) ? L"聚焦向鼠标偏移强度 (0–100%，0 为居中)" : L"Cursor position bias (0–100%, 0 = centered)");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::EnableInputStats), IsChineseLanguage(language) ? L"启用本地键鼠统计（纯本地聚合计数，绝不记录输入文本）" : L"Enable local input stats (aggregate counts only, zero text logged)");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::ClearInputStats), IsChineseLanguage(language) ? L"清空键鼠统计数据" : L"Clear input stats");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::ClearHistory), IsChineseLanguage(language) ? L"清除启动历史（保留收藏）" : L"Clear launch history (keep favorites)");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::CategoryAccessibilityLabel), IsChineseLanguage(language) ? L"设置分类" : L"Settings categories");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::WidthAccessibilityLabel), IsChineseLanguage(language) ? L"Spotlight 宽度" : L"Spotlight width");
-    SetDlgItemTextW(hwnd, ControlId(SettingsControlId::HeightAccessibilityLabel), IsChineseLanguage(language) ? L"Spotlight 高度" : L"Spotlight height");
-    const wchar_t* english[] = { L"General", L"Search & Hotkey", L"Appearance", L"Apps & Layout", L"Input Stats", L"Advanced" };
-    const wchar_t* chinese[] = { L"常规", L"搜索与热键", L"外观", L"应用与布局", L"键鼠统计", L"高级" };
-    HWND category = GetDlgItem(hwnd, ControlId(SettingsControlId::Category));
-    SendMessageW(category, LB_RESETCONTENT, 0, 0);
-    for (int page = 0; page < 6; ++page)
-        SendMessageW(category, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(IsChineseLanguage(language) ? chinese[page] : english[page]));
-    SendMessageW(category, LB_SETCURSEL, g_settings.lastSettingsPage, 0);
-    ResetIconSizeCombo(hwnd, language);
-    ResetDisplayModeCombo(hwnd, language);
-    ResetGlassPresetCombo(hwnd, language);
-}
-
-void PopulateSettingsWindow(HWND hwnd)
-{
-    const bool wasUpdating = g_settingsUpdating;
-    g_settingsUpdating = true;
-    SetControlText(hwnd, SettingsControlId::LaunchpadFolder, g_settings.launchpadFolder);
-    SetControlText(hwnd, SettingsControlId::Hotkey, g_settings.hotkey);
-    SetControlText(hwnd, SettingsControlId::SpotlightWidth, std::to_wstring(g_settings.spotlightWidth));
-    SetControlText(hwnd, SettingsControlId::SpotlightHeight, std::to_wstring(g_settings.spotlightHeight));
-    SetControlText(hwnd, SettingsControlId::AppSpacing, std::to_wstring(g_settings.appSpacing));
-    SetControlText(hwnd, SettingsControlId::WheelSensitivity, FormatDouble(g_settings.wheelSensitivity));
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::Language), CB_SETCURSEL, IsChineseLanguage(g_settings.language) ? 1 : 0, 0);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::StartWithWindows), BM_SETCHECK, g_settings.startWithWindows ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::ResetSearchOnOpen), BM_SETCHECK, g_settings.resetSearchOnOpen ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::ShowRecentAndFavorites), BM_SETCHECK, g_settings.showRecentAndFavorites ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::TrackLaunchHistory), BM_SETCHECK, g_settings.trackLaunchHistory ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::ReduceMotion), BM_SETCHECK, g_settings.reduceMotion ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::EnableEverythingSearch), BM_SETCHECK, g_settings.enableEverythingSearch ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::EnableInputStats), BM_SETCHECK, g_settings.enableInputStats ? BST_CHECKED : BST_UNCHECKED, 0);
-    llp::stats::UpdateInputStatsPanel(GetDlgItem(hwnd, ControlId(SettingsControlId::InputStatsCanvas)),
-        g_inputStats.GetSnapshot(), g_adaptivePolicy.darkMode, IsChineseLanguage(g_settings.language), static_cast<int>(g_settingsDpi));
-    SetControlText(hwnd, SettingsControlId::GlassBlur, std::to_wstring(g_settings.glassBlurPercent));
-    SetControlText(hwnd, SettingsControlId::GlassTint, std::to_wstring(g_settings.glassTintPercent));
-    SetControlText(hwnd, SettingsControlId::GlassRefraction, std::to_wstring(g_settings.glassRefractionPx));
-    SetControlText(hwnd, SettingsControlId::GlassRim, std::to_wstring(g_settings.glassRimPercent));
-    SetControlText(hwnd, SettingsControlId::MouseBias, std::to_wstring(g_settings.spotlightMouseBiasPercent));
-    EnableWindow(GetDlgItem(hwnd, ControlId(SettingsControlId::ClearHistory)),
-        g_searchHistoryLoaded && g_searchHistoryWritable && !g_historyPersistence.PendingClearRequestId());
-    SetControlText(hwnd, SettingsControlId::DiagnosticsSummary, BuildDiagnosticsSummary());
-    ApplyLanguageToSettingsWindow(hwnd);
-    // The combo must contain its localized choices before restoring a value.
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::DisplayMode), CB_SETCURSEL, IsSpotlightMode() ? 1 : 0, 0);
-    SetIconSizeSelection(hwnd);
-    SetControlText(hwnd, SettingsControlId::Status, g_settingsStatus.empty()
-        ? SettingsText(hwnd, L"Changes are saved automatically after validation.", L"更改通过验证后自动保存。") : g_settingsStatus);
-    g_settingsUpdating = wasUpdating;
-}
-
-Settings ReadSettingsWindowCandidate(HWND hwnd)
-{
-    Settings candidate = g_settings;
-    candidate.launchpadFolder = Trim(GetControlText(hwnd, ControlId(SettingsControlId::LaunchpadFolder)));
-    candidate.hotkey = NormalizeHotkeyText(GetControlText(hwnd, ControlId(SettingsControlId::Hotkey)));
-    if (candidate.launchpadFolder.empty())
-    {
-        const auto profile = GetUserProfilePath();
-        candidate.launchpadFolder = profile.empty() ? L"Launchpad" : JoinPath(profile, L"Launchpad");
-    }
-    // The catalog's directory-creation API requires a fully qualified path.
-    // Resolve the same value that will be persisted, preserving its casing.
-    const DWORD pathLength = GetFullPathNameW(candidate.launchpadFolder.c_str(), 0, nullptr, nullptr);
-    if (pathLength)
-    {
-        std::vector<wchar_t> fullPath(static_cast<size_t>(pathLength) + 1, L'\0');
-        const DWORD copied = GetFullPathNameW(candidate.launchpadFolder.c_str(), static_cast<DWORD>(fullPath.size()), fullPath.data(), nullptr);
-        if (copied && copied < fullPath.size()) candidate.launchpadFolder.assign(fullPath.data(), copied);
-    }
-    if (candidate.hotkey.empty()) candidate.hotkey = L"Alt+D";
-
-    const int displayIndex = static_cast<int>(SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::DisplayMode), CB_GETCURSEL, 0, 0));
-    const int languageIndex = static_cast<int>(SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::Language), CB_GETCURSEL, 0, 0));
-    const int iconSizeIndex = static_cast<int>(SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::IconSize), CB_GETCURSEL, 0, 0));
-    candidate.displayMode = displayIndex == 1 ? L"Spotlight" : L"Launchpad";
-    candidate.language = languageIndex == 1 ? L"Chinese" : L"English";
-    candidate.iconSize = iconSizeIndex == 0 ? 42 : (iconSizeIndex == 2 ? 72 : 56);
-    candidate.spotlightWidth = NormalizeSpotlightWidth(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::SpotlightWidth)).c_str()));
-    candidate.spotlightHeight = NormalizeSpotlightHeight(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::SpotlightHeight)).c_str()));
-    candidate.appSpacing = NormalizeAppSpacing(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::AppSpacing)).c_str()));
-    candidate.wheelSensitivity = NormalizeWheelSensitivity(std::wcstod(GetControlText(hwnd, ControlId(SettingsControlId::WheelSensitivity)).c_str(), nullptr));
-    candidate.startWithWindows = SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::StartWithWindows), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    candidate.resetSearchOnOpen = SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::ResetSearchOnOpen), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    candidate.showRecentAndFavorites = SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::ShowRecentAndFavorites), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    candidate.trackLaunchHistory = SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::TrackLaunchHistory), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    candidate.reduceMotion = SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::ReduceMotion), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    candidate.enableEverythingSearch = SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::EnableEverythingSearch), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    candidate.enableInputStats = SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::EnableInputStats), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    const int presetIndex = static_cast<int>(SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::GlassPreset), CB_GETCURSEL, 0, 0));
-    candidate.glassPreset = GlassPresetNameFromIndex(presetIndex >= 0 ? presetIndex : 0);
-    candidate.glassBlurPercent = std::clamp(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::GlassBlur)).c_str()), 0, 100);
-    candidate.glassTintPercent = std::clamp(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::GlassTint)).c_str()), 0, 60);
-    candidate.glassRefractionPx = std::clamp(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::GlassRefraction)).c_str()), 0, 45);
-    candidate.glassRimPercent = std::clamp(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::GlassRim)).c_str()), 0, 100);
-    candidate.spotlightMouseBiasPercent = std::clamp(_wtoi(GetControlText(hwnd, ControlId(SettingsControlId::MouseBias)).c_str()), 0, 100);
-    return candidate;
-}
-
-void LayoutSettingsWindow(HWND hwnd)
-{
-    SettingsUpdateGuard updatingGuard;
-    RECT client = {};
-    GetClientRect(hwnd, &client);
-    llp::geometry::SettingsMetricsRequest request;
-    request.clientWidthPx = static_cast<int>(client.right - client.left);
-    request.dpi = static_cast<int>(g_settingsDpi);
-    request.textScalePercent = g_adaptivePolicy.textScalePercent;
-    const auto metrics = llp::geometry::BuildSettingsMetrics(request);
-    const int dpi = static_cast<int>(g_settingsDpi);
-    const auto dip = [&](int value) { return llp::geometry::ScaleDip(value, dpi); };
-    const auto textDip = [&](int value) { return llp::geometry::ScaleTextDip(value, dpi, g_adaptivePolicy.textScalePercent); };
-    const auto move = [&](SettingsControlId id, int x, int y, int width, int height) {
-        HWND control = GetDlgItem(hwnd, ControlId(id));
-        if (!control) return;
-        MoveWindow(control, x, y - g_settingsScrollOffset, std::max(1, width), std::max(1, height), TRUE);
-        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(UiFont()), TRUE);
-    };
-    const int labelHeight = std::max(metrics.controlHeightPx, textDip(20) + dip(4));
-    const int comboHeight = std::max(dip(140), metrics.controlHeightPx * 5);
-    const int inset = metrics.sideInsetPx;
-    const int navigationWidth = std::min(textDip(170), std::max(dip(100), static_cast<int>(client.right) / 3));
-    const int contentLeft = inset + navigationWidth + dip(24);
-    const int contentWidth = std::max(dip(120), static_cast<int>(client.right) - contentLeft - inset);
-    const int navItemH = std::max(dip(38), textDip(34));
-    move(SettingsControlId::Category, inset, dip(20), navigationWidth, navItemH * 6 + dip(16));
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::Category), LB_SETITEMHEIGHT, 0, navItemH);
-
-    std::array<bool, 64> pageControls = {};
-    const auto place = [&](SettingsControlId id, int x, int y, int width, int height) {
-        pageControls[ControlId(id) - 3001] = true;
-        move(id, x, y, width, height);
-        ShowWindow(GetDlgItem(hwnd, ControlId(id)), SW_SHOWNA);
-    };
-    const auto wrappedHeight = [&](SettingsControlId id, int width, int minimum, int horizontalPadding) {
-        const auto text = GetControlText(hwnd, ControlId(id));
-        RECT measured = { 0, 0, std::max(1, width - horizontalPadding), 0 };
-        if (HDC dc = GetDC(hwnd))
-        {
-            const auto previousFont = SelectObject(dc, UiFont());
-            DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &measured, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-            SelectObject(dc, previousFont);
-            ReleaseDC(hwnd, dc);
-        }
-        return std::max(minimum, static_cast<int>(measured.bottom) + dip(8));
-    };
-    int y = dip(24);
-    const auto row = [&](SettingsControlId label, SettingsControlId input, bool combo = false) {
-        place(label, contentLeft, y, contentWidth, labelHeight);
-        y += labelHeight + dip(4);
-        place(input, contentLeft, y, contentWidth, combo ? comboHeight : metrics.controlHeightPx);
-        y += metrics.controlHeightPx + dip(18);
-    };
-    const auto toggle = [&](SettingsControlId id) {
-        const int height = wrappedHeight(id, contentWidth, std::max(metrics.checkboxHeightPx, textDip(42)), dip(32));
-        place(id, contentLeft, y, contentWidth, height);
-        y += height + dip(10);
-    };
-    switch (g_settings.lastSettingsPage)
-    {
-    case 0:
-        row(SettingsControlId::DisplayModeLabel, SettingsControlId::DisplayMode, true);
-        row(SettingsControlId::LanguageLabel, SettingsControlId::Language, true);
-        toggle(SettingsControlId::StartWithWindows);
-        break;
-    case 1:
-        row(SettingsControlId::HotkeyLabel, SettingsControlId::Hotkey);
-        toggle(SettingsControlId::ResetSearchOnOpen);
-        toggle(SettingsControlId::ShowRecentAndFavorites);
-        toggle(SettingsControlId::TrackLaunchHistory);
-        toggle(SettingsControlId::EnableEverythingSearch);
-        {
-            const int height = wrappedHeight(SettingsControlId::ClearHistory, contentWidth, metrics.buttonHeightPx, dip(24));
-            place(SettingsControlId::ClearHistory, contentLeft, y, contentWidth, height);
-            y += height + dip(18);
-        }
-        break;
-    case 2:
-    {
-        place(SettingsControlId::SpotlightSizeLabel, contentLeft, y, contentWidth, labelHeight);
-        y += labelHeight + dip(4);
-        const int gap = dip(8), separator = dip(24);
-        const int numericWidth = (contentWidth - separator - gap * 2) / 2;
-        place(SettingsControlId::SpotlightWidth, contentLeft, y, numericWidth, metrics.controlHeightPx);
-        place(SettingsControlId::SpotlightSeparator, contentLeft + numericWidth + gap, y, separator, labelHeight);
-        place(SettingsControlId::SpotlightHeight, contentLeft + numericWidth + gap * 2 + separator, y, numericWidth, metrics.controlHeightPx);
-        y += metrics.controlHeightPx + dip(18);
-        row(SettingsControlId::GlassPresetLabel, SettingsControlId::GlassPreset, true);
-        row(SettingsControlId::GlassBlurLabel, SettingsControlId::GlassBlur);
-        row(SettingsControlId::GlassTintLabel, SettingsControlId::GlassTint);
-        row(SettingsControlId::GlassRefractionLabel, SettingsControlId::GlassRefraction);
-        row(SettingsControlId::GlassRimLabel, SettingsControlId::GlassRim);
-        row(SettingsControlId::MouseBiasLabel, SettingsControlId::MouseBias);
-        toggle(SettingsControlId::ReduceMotion);
-        break;
-    }
-    case 3:
-        row(SettingsControlId::FolderLabel, SettingsControlId::LaunchpadFolder);
-        place(SettingsControlId::Browse, contentLeft, y, contentWidth, metrics.buttonHeightPx);
-        y += metrics.buttonHeightPx + dip(18);
-        row(SettingsControlId::IconSizeLabel, SettingsControlId::IconSize, true);
-        row(SettingsControlId::AppSpacingLabel, SettingsControlId::AppSpacing);
-        row(SettingsControlId::WheelSensitivityLabel, SettingsControlId::WheelSensitivity);
-        break;
-    case 4:
-    {
-        toggle(SettingsControlId::EnableInputStats);
-        const int canvasH = std::max(dip(370), static_cast<int>(client.bottom - client.top) - y - dip(170));
-        place(SettingsControlId::InputStatsCanvas, contentLeft, y, contentWidth, canvasH);
-        llp::stats::UpdateInputStatsPanel(GetDlgItem(hwnd, ControlId(SettingsControlId::InputStatsCanvas)),
-            g_inputStats.GetSnapshot(), g_adaptivePolicy.darkMode, IsChineseLanguage(SettingsWindowLanguage(hwnd)), static_cast<int>(g_settingsDpi));
-        y += canvasH + dip(12);
-        place(SettingsControlId::ClearInputStats, contentLeft, y, std::min(contentWidth, dip(220)), metrics.buttonHeightPx);
-        y += metrics.buttonHeightPx + dip(14);
-        break;
-    }
-    case 5:
-        place(SettingsControlId::DiagnosticsLabel, contentLeft, y, contentWidth, labelHeight);
-        y += labelHeight + dip(4);
-        place(SettingsControlId::DiagnosticsSummary, contentLeft, y, contentWidth, std::max(dip(260), textDip(200)));
-        y += std::max(dip(260), textDip(200)) + dip(18);
-        break;
-    }
-    // Do not hide/re-show the active page during a blur save: hiding the next
-    // Tab target while Windows is transferring focus discards that focus.
-    for (int id = 3001; id <= 3055; ++id)
-    {
-        if (pageControls[id - 3001] || id == ControlId(SettingsControlId::Save) || id == ControlId(SettingsControlId::Apply)
-            || id == ControlId(SettingsControlId::Cancel) || id == ControlId(SettingsControlId::Category)
-            || id == ControlId(SettingsControlId::Status)) continue;
-        if (HWND control = GetDlgItem(hwnd, id)) ShowWindow(control, SW_HIDE);
-    }
-    y = std::max(y, dip(222));
-    const int statusHeight = wrappedHeight(SettingsControlId::Status, metrics.fullWidthControlPx, textDip(64), 0);
-    move(SettingsControlId::Status, inset, y, metrics.fullWidthControlPx, statusHeight);
-    y += statusHeight + dip(12);
-    const int buttonGap = dip(10);
-    const int buttonWidth = std::max(dip(72), (metrics.fullWidthControlPx - buttonGap * 2) / 3);
-    move(SettingsControlId::Save, metrics.sideInsetPx, y, buttonWidth, metrics.buttonHeightPx);
-    move(SettingsControlId::Apply, metrics.sideInsetPx + buttonWidth + buttonGap, y, buttonWidth, metrics.buttonHeightPx);
-    move(SettingsControlId::Cancel, metrics.sideInsetPx + (buttonWidth + buttonGap) * 2, y, buttonWidth, metrics.buttonHeightPx);
-    y += metrics.buttonHeightPx + dip(24);
-    g_settingsContentHeight = y;
-
-    const int page = std::max(1L, client.bottom - client.top);
-    const int maximumOffset = std::max(0, g_settingsContentHeight - page);
-    const int previousOffset = g_settingsScrollOffset;
-    g_settingsScrollOffset = std::clamp(g_settingsScrollOffset, 0, maximumOffset);
-    if (previousOffset != g_settingsScrollOffset)
-    {
-        LayoutSettingsWindow(hwnd);
-        return;
-    }
-    SCROLLINFO info = {};
-    info.cbSize = sizeof(info);
-    info.fMask = SIF_PAGE | SIF_POS | SIF_RANGE;
-    info.nMin = 0;
-    info.nMax = std::max(0, g_settingsContentHeight - 1);
-    info.nPage = static_cast<UINT>(page);
-    info.nPos = g_settingsScrollOffset;
-    SetScrollInfo(hwnd, SB_VERT, &info, TRUE);
-}
-
-void ScrollSettingsWindow(HWND hwnd, int requestedOffset)
-{
-    RECT client = {};
-    GetClientRect(hwnd, &client);
-    const int maximumOffset = std::max(0, g_settingsContentHeight - static_cast<int>(client.bottom - client.top));
-    const int next = std::clamp(requestedOffset, 0, maximumOffset);
-    if (next == g_settingsScrollOffset) return;
-    g_settingsScrollOffset = next;
-    LayoutSettingsWindow(hwnd);
-}
-
 struct StartupRegistrationSnapshot
 {
     bool valid = false;
@@ -9849,703 +9224,6 @@ void ReleaseReservedHotkey(int reservedId)
     if (reservedId != 0 && g_hwnd) UnregisterHotKey(g_hwnd, reservedId);
 }
 
-bool ValidateSettingsNumbers(HWND hwnd)
-{
-    struct Field { SettingsControlId id; double minimum; double maximum; bool integer; };
-    const Field fields[] = {
-        { SettingsControlId::SpotlightWidth, 520, 1600, true },
-        { SettingsControlId::SpotlightHeight, 420, 1000, true },
-        { SettingsControlId::GlassBlur, 0, 100, true },
-        { SettingsControlId::GlassTint, 0, 60, true },
-        { SettingsControlId::GlassRefraction, 0, 45, true },
-        { SettingsControlId::GlassRim, 0, 100, true },
-        { SettingsControlId::MouseBias, 0, 100, true },
-        { SettingsControlId::AppSpacing, 0, 28, true },
-        { SettingsControlId::WheelSensitivity, 0.5, 3.0, false }
-    };
-    for (const auto& field : fields)
-    {
-        const auto text = Trim(GetControlText(hwnd, ControlId(field.id)));
-        wchar_t* end = nullptr;
-        const double value = std::wcstod(text.c_str(), &end);
-        if (text.empty() || end == text.c_str() || *end != L'\0'
-            || !std::isfinite(value) || value < field.minimum || value > field.maximum
-            || (field.integer && (std::floor(value) != value || text.find_first_not_of(L"0123456789") != std::wstring::npos)))
-        {
-            g_settingsStatus = SettingsText(hwnd,
-                L"Settings were not saved. Enter a number between ",
-                L"设置尚未保存。请输入此范围内的数字：")
-                + FormatDouble(field.minimum) + L" – " + FormatDouble(field.maximum);
-            g_settings.lastSettingsPage = (field.id == SettingsControlId::AppSpacing || field.id == SettingsControlId::WheelSensitivity) ? 3 : 2;
-            SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::Category), LB_SETCURSEL, g_settings.lastSettingsPage, 0);
-            g_settingsScrollOffset = 0;
-            SetControlText(hwnd, SettingsControlId::DiagnosticsSummary, g_settingsStatus);
-            SetControlText(hwnd, SettingsControlId::Status, g_settingsStatus);
-            LayoutSettingsWindow(hwnd);
-            SetFocus(GetDlgItem(hwnd, ControlId(field.id)));
-            SendDlgItemMessageW(hwnd, ControlId(field.id), EM_SETSEL, 0, -1);
-            return false;
-        }
-    }
-    return true;
-}
-
-bool ValidateSettingsFolder(HWND hwnd, const std::wstring& path)
-{
-    const size_t prefix = path.rfind(L"\\\\?\\", 0) == 0 ? 4 : 0;
-    bool valid = path.find_first_of(L"<>\"|?*", prefix) == std::wstring::npos
-        && std::none_of(path.begin() + prefix, path.end(), [](wchar_t ch) { return ch < 32; });
-    const auto colon = path.find(L':', prefix);
-    valid = valid && (colon == std::wstring::npos
-        || (colon == prefix + 1 && std::iswalpha(path[prefix]) && path.find(L':', colon + 1) == std::wstring::npos));
-    for (size_t start = prefix; valid && start < path.size();)
-    {
-        const auto separator = path.find_first_of(L"\\/", start);
-        const auto component = path.substr(start, separator == std::wstring::npos ? std::wstring::npos : separator - start);
-        auto stem = component.substr(0, component.find(L'.'));
-        while (!stem.empty() && stem.back() == L' ') stem.pop_back();
-        std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towupper(ch)); });
-        const bool devicePort = stem.size() == 4 && (stem.compare(0, 3, L"COM") == 0 || stem.compare(0, 3, L"LPT") == 0)
-            && std::wstring_view(L"123456789\u00b9\u00b2\u00b3").find(stem[3]) != std::wstring_view::npos;
-        valid = stem != L"CON" && stem != L"PRN" && stem != L"AUX" && stem != L"NUL" && !devicePort;
-        if (separator == std::wstring::npos) break;
-        start = separator + 1;
-    }
-    std::wstring probe = valid ? llp::persistence::NormalizeFolderIdentity(path) : L"";
-    valid = false;
-    while (!probe.empty())
-    {
-        const DWORD attributes = GetFileAttributesW(probe.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES)
-        {
-            valid = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            break;
-        }
-        const DWORD error = GetLastError();
-        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) break;
-        // Preserve valid new-folder input without creating it before saving.
-        // Its nearest existing ancestor must be a directory, not a file.
-        const auto separator = probe.find_last_of(L"\\/");
-        if (separator == std::wstring::npos) break;
-        const size_t parentLength = separator && probe[separator - 1] == L':' ? separator + 1 : separator;
-        if (parentLength >= probe.size()) break;
-        probe.resize(parentLength);
-    }
-    if (valid) return true;
-    g_settingsStatus = SettingsText(hwnd, L"Settings were not saved. Enter a valid folder path, not a file.", L"设置尚未保存。请输入有效的文件夹路径，而非文件。");
-    g_settings.lastSettingsPage = 3;
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::Category), LB_SETCURSEL, 3, 0);
-    g_settingsScrollOffset = 0;
-    SetControlText(hwnd, SettingsControlId::Status, g_settingsStatus);
-    SetControlText(hwnd, SettingsControlId::DiagnosticsSummary, g_settingsStatus);
-    LayoutSettingsWindow(hwnd);
-    SetFocus(GetDlgItem(hwnd, ControlId(SettingsControlId::LaunchpadFolder)));
-    SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::LaunchpadFolder), EM_SETSEL, 0, -1);
-    return false;
-}
-
-bool ApplySettingsFromWindow(HWND hwnd)
-{
-    if (g_settingsUpdating) return false;
-    SettingsUpdateGuard updatingGuard;
-    if (!ValidateSettingsNumbers(hwnd)) return false;
-    const Settings previous = g_settings;
-    const Settings candidate = ReadSettingsWindowCandidate(hwnd);
-    if (!ValidateSettingsFolder(hwnd, candidate.launchpadFolder)) return false;
-    const bool previousSpotlight = ContainsIgnoreCase(previous.displayMode, L"Spotlight");
-    const bool candidateSpotlight = ContainsIgnoreCase(candidate.displayMode, L"Spotlight");
-    const bool visibleModeTransition = previousSpotlight != candidateSpotlight
-        && g_hwnd
-        && IsWindowVisible(g_hwnd);
-    const bool closeSettingsAfterApply = visibleModeTransition && candidateSpotlight;
-    int reservedHotkeyId = 0;
-    std::wstring hotkeyFailure;
-    if (!ReserveCandidateHotkey(candidate, reservedHotkeyId, hotkeyFailure))
-    {
-        g_settingsStatus = hotkeyFailure;
-        AppendStartupLog(L"settings-apply", false, g_settingsStatus);
-        PopulateSettingsWindow(hwnd);
-        LayoutSettingsWindow(hwnd);
-        return false;
-    }
-
-    const bool startupChanged = candidate.startWithWindows != previous.startWithWindows;
-    StartupRegistrationSnapshot startupSnapshot;
-    if (startupChanged)
-    {
-        if (!CaptureStartupRegistration(startupSnapshot) || !SetStartWithWindows(candidate.startWithWindows))
-        {
-            ReleaseReservedHotkey(reservedHotkeyId);
-            g_settingsStatus = L"Startup registration failed; prior settings and hotkey were kept.";
-            AppendStartupLog(L"settings-apply", false, g_settingsStatus);
-            PopulateSettingsWindow(hwnd);
-            LayoutSettingsWindow(hwnd);
-            return false;
-        }
-    }
-
-    if (!SaveSettings(candidate))
-    {
-        const bool startupRestored = !startupChanged || RestoreStartupRegistration(startupSnapshot);
-        ReleaseReservedHotkey(reservedHotkeyId);
-        g_settingsStatus = startupRestored
-            ? L"Settings write failed; prior values and hotkey were kept."
-            : L"Settings write failed and startup rollback also failed; prior in-memory values and hotkey were kept.";
-        AppendStartupLog(L"settings-apply", false, g_settingsStatus);
-        PopulateSettingsWindow(hwnd);
-        LayoutSettingsWindow(hwnd);
-        return false;
-    }
-
-    if (reservedHotkeyId != 0)
-    {
-        UnregisterHotKey(g_hwnd, g_activeHotkeyId);
-        g_activeHotkeyId = reservedHotkeyId;
-        g_hotkeyRegistered = true;
-    }
-    g_settings = candidate;
-    if (candidate.iconSize != previous.iconSize)
-    {
-        g_materialIconRasters.clear();
-    }
-    g_settingsPersistenceError.clear();
-    g_settingsStatus = SettingsText(hwnd, L"Settings saved. Active hotkey: ", L"设置已保存。当前热键：") + g_settings.hotkey + L".";
-    AppendStartupLog(L"settings-apply", true, g_settingsStatus);
-    if (!SamePath(previous.launchpadFolder, candidate.launchpadFolder)) ReloadData();
-    g_searchHistory.SetTrackingEnabled(g_settings.trackLaunchHistory);
-    RebuildSearchIndex();
-    if (previous.enableInputStats != candidate.enableInputStats)
-    {
-        g_inputStats.SetEnabled(candidate.enableInputStats);
-        g_inputStats.SyncRawInputRegistration(g_hwnd);
-    }
-    if (previous.reduceMotion != candidate.reduceMotion) RefreshAdaptiveEnvironment();
-    RebuildFiltered();
-    if (visibleModeTransition && !candidateSpotlight)
-    {
-        g_spotlightFallbackRestorePending = false;
-        g_spotlightFallbackRestoreActivation = 0;
-        g_spotlightFlowProbe.launchpadModeTransitionPaintInProgress = SpotlightDevelopmentFlowProbeEnabled();
-        g_spotlightFlowProbe.launchpadModeTransitionPaintObserved = false;
-        g_materialRenderer.Hide();
-        g_requestedMaterialActivation = 0;
-        g_requestedMaterialSceneGeneration = 0;
-        SetSpotlightLayeredOpacity(255);
-        ReleaseSpotlightBackdrop();
-        ReleaseSpotlightLayerBuffer();
-        g_launchpadState.Open();
-        ResetDragState();
-        ClearAllSelection();
-        PositionWindow();
-        ApplyGlassBackdrop();
-        RedrawWindow(g_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-        g_spotlightFlowProbe.launchpadModeTransitionPaintedBeforeApplyReturn =
-            g_spotlightFlowProbe.launchpadModeTransitionPaintObserved;
-        g_spotlightFlowProbe.launchpadModeTransitionLayeredAfterApply =
-            (GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0;
-        g_spotlightFlowProbe.launchpadModeTransitionPaintInProgress = false;
-    }
-    else if (visibleModeTransition)
-    {
-        g_spotlightFallbackRestorePending = false;
-        g_spotlightFallbackRestoreActivation = 0;
-        g_spotlightState.Open();
-        ResetDragState();
-        ClearAllSelection();
-        if (SpotlightSelfCaptureProbeEnabled())
-        {
-            PositionWindow();
-            g_spotlightSelfCaptureEvidence = {};
-            g_spotlightSelfCaptureEvidence.active = true;
-            g_spotlightSelfCaptureEvidence.mainMarker = DrawSpotlightSelfCaptureMarker(
-                g_hwnd,
-                RGB(255, 0, 255),
-                24);
-            g_spotlightSelfCaptureEvidence.settingsMarker = DrawSpotlightSelfCaptureMarker(
-                hwnd,
-                RGB(0, 255, 0),
-                16);
-            DwmFlush();
-        }
-        ShowWindow(g_hwnd, SW_HIDE);
-        ShowWindow(hwnd, SW_HIDE);
-        DwmFlush();
-        PositionWindow();
-        RECT windowRect = {};
-        GetWindowRect(g_hwnd, &windowRect);
-        if (!g_adaptivePolicy.solidSurface) CaptureSpotlightBackdrop(windowRect);
-        else ReleaseSpotlightBackdrop();
-        RECT client = {};
-        GetClientRect(g_hwnd, &client);
-        auto scene = BuildMaterialSceneSnapshot(client);
-        PaintSpotlightLayeredWindow(true);
-        g_materialRenderer.Submit(scene);
-        g_materialRenderer.Show(CurrentMaterialShowRequest(scene->generation));
-        ShowSpotlightImmediately();
-        SetForegroundWindow(g_hwnd);
-        ActivateSearchInput();
-        // The originating combo may still be processing CBN_SELCHANGE. Keep
-        // its controls alive until the notification has unwound below.
-    }
-    else
-    {
-        const bool geometryChanged = candidate.spotlightWidth != previous.spotlightWidth || candidate.spotlightHeight != previous.spotlightHeight;
-        if (candidateSpotlight && geometryChanged) ReleaseSpotlightBackdrop();
-        PositionWindow();
-        if (candidateSpotlight && g_hwnd && IsWindowVisible(g_hwnd)
-            && (geometryChanged || candidate.reduceMotion != previous.reduceMotion))
-            RebuildVisibleMaterialRenderer();
-    }
-    if (!closeSettingsAfterApply && IsWindow(hwnd))
-    {
-        PopulateSettingsWindow(hwnd);
-        LayoutSettingsWindow(hwnd);
-    }
-    RequestSearchRepaint(g_hwnd, true);
-    if (closeSettingsAfterApply && !PostMessageW(hwnd, WmCloseSettingsAfterApply, 0, 0))
-        AppendStartupLog(L"settings-close-post", false, std::to_wstring(GetLastError()));
-    return true;
-}
-
-LRESULT CALLBACK SettingsReadOnlyTextSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR)
-{
-    if (message == WM_GETDLGCODE && lParam)
-    {
-        const auto* key = reinterpret_cast<const MSG*>(lParam);
-        if (key->wParam == VK_TAB || key->wParam == VK_ESCAPE || key->wParam == VK_RETURN) return 0;
-    }
-    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, SettingsReadOnlyTextSubclassProc, subclassId);
-    return DefSubclassProc(hwnd, message, wParam, lParam);
-}
-
-void CloseSettingsWindow(HWND hwnd)
-{
-    const bool wasUpdating = g_settingsUpdating;
-    g_settingsUpdating = true;
-    DestroyWindow(hwnd);
-    g_settingsUpdating = wasUpdating;
-}
-
-LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
-{
-    switch (message)
-    {
-    case WM_CREATE:
-    {
-        // Native controls derive UIA names from preceding labels, even hidden
-        // ones. Keep the category and the two dimensions unambiguous.
-        CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 1, 1, hwnd,
-            reinterpret_cast<HMENU>(ControlId(SettingsControlId::CategoryAccessibilityLabel)), g_instance, nullptr);
-        {
-            const BOOL dark = g_adaptivePolicy.darkMode ? TRUE : FALSE;
-            DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark)); // DWMWA_USE_IMMERSIVE_DARK_MODE
-            const DWORD cornerPref = 2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(hwnd, 33, &cornerPref, sizeof(cornerPref));
-            g_settingsThemeDark = g_adaptivePolicy.darkMode;
-            if (g_settingsBgBrush) DeleteObject(g_settingsBgBrush);
-            if (g_settingsCardBrush) DeleteObject(g_settingsCardBrush);
-            g_settingsBgBrush = CreateSolidBrush(g_settingsThemeDark ? RGB(26, 31, 41) : RGB(243, 246, 250));
-            g_settingsCardBrush = CreateSolidBrush(g_settingsThemeDark ? RGB(36, 43, 56) : RGB(255, 255, 255));
-        }
-        ApplyControlFont(CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
-            0, 0, 180, 220, hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::Category)), g_instance, nullptr));
-        llp::stats::CreateInputStatsPanel(hwnd, g_instance, ControlId(SettingsControlId::InputStatsCanvas), 0, 0, 500, 360);
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 200, 32,
-            hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::ClearInputStats)), g_instance, nullptr));
-        SetTimer(hwnd, SettingsStatsRefreshTimerId, 1000, nullptr);
-        ApplyControlFont(CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 400, 64,
-            hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::Status)), g_instance, nullptr));
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 100, 30,
-            hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::Browse)), g_instance, nullptr));
-        for (const auto id : { SettingsControlId::ShowRecentAndFavorites, SettingsControlId::TrackLaunchHistory, SettingsControlId::ReduceMotion, SettingsControlId::EnableEverythingSearch, SettingsControlId::EnableInputStats })
-            ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
-                0, 0, 400, 44, hwnd, reinterpret_cast<HMENU>(ControlId(id)), g_instance, nullptr));
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_MULTILINE, 0, 0, 400, 30,
-            hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::ClearHistory)), g_instance, nullptr));
-        const int labelX = 24;
-        const int inputX = 184;
-        const int inputW = 332;
-        int y = 24;
-        CreateSettingsLabel(hwnd, SettingsControlId::FolderLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::LaunchpadFolder, inputX, y, inputW);
-        y += 38;
-        CreateSettingsLabel(hwnd, SettingsControlId::HotkeyLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::Hotkey, inputX, y, inputW);
-        y += 38;
-        CreateSettingsLabel(hwnd, SettingsControlId::IconSizeLabel, labelX, y);
-        CreateSettingsCombo(hwnd, SettingsControlId::IconSize, inputX, y, inputW);
-        y += 38;
-        CreateSettingsLabel(hwnd, SettingsControlId::DisplayModeLabel, labelX, y);
-        CreateSettingsCombo(hwnd, SettingsControlId::DisplayMode, inputX, y, inputW);
-        y += 38;
-        CreateSettingsLabel(hwnd, SettingsControlId::LanguageLabel, labelX, y);
-        CreateSettingsCombo(hwnd, SettingsControlId::Language, inputX, y, inputW);
-        ResetLanguageCombo(hwnd);
-        y += 38;
-        CreateSettingsLabel(hwnd, SettingsControlId::SpotlightSizeLabel, labelX, y);
-        CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 1, 1, hwnd,
-            reinterpret_cast<HMENU>(ControlId(SettingsControlId::WidthAccessibilityLabel)), g_instance, nullptr);
-        CreateSettingsEdit(hwnd, SettingsControlId::SpotlightWidth, inputX, y, 96);
-        ApplyControlFont(CreateWindowW(L"STATIC", L"x", WS_CHILD | WS_VISIBLE | SS_CENTER, inputX + 106, y + 5, 24, 24, hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::SpotlightSeparator)), g_instance, nullptr));
-        CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 1, 1, hwnd,
-            reinterpret_cast<HMENU>(ControlId(SettingsControlId::HeightAccessibilityLabel)), g_instance, nullptr);
-        CreateSettingsEdit(hwnd, SettingsControlId::SpotlightHeight, inputX + 140, y, 96);
-        y += 38;
-        CreateSettingsLabel(hwnd, SettingsControlId::AppSpacingLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::AppSpacing, inputX, y, 96);
-        y += 38;
-        CreateSettingsLabel(hwnd, SettingsControlId::WheelSensitivityLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::WheelSensitivity, inputX, y, 96);
-        CreateSettingsLabel(hwnd, SettingsControlId::GlassPresetLabel, labelX, y);
-        CreateSettingsCombo(hwnd, SettingsControlId::GlassPreset, inputX, y, inputW);
-        CreateSettingsLabel(hwnd, SettingsControlId::GlassBlurLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::GlassBlur, inputX, y, 96);
-        CreateSettingsLabel(hwnd, SettingsControlId::GlassTintLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::GlassTint, inputX, y, 96);
-        CreateSettingsLabel(hwnd, SettingsControlId::GlassRefractionLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::GlassRefraction, inputX, y, 96);
-        CreateSettingsLabel(hwnd, SettingsControlId::GlassRimLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::GlassRim, inputX, y, 96);
-        CreateSettingsLabel(hwnd, SettingsControlId::MouseBiasLabel, labelX, y);
-        CreateSettingsEdit(hwnd, SettingsControlId::MouseBias, inputX, y, 96);
-        y += 38;
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, inputX, y, inputW, 24, hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::StartWithWindows)), g_instance, nullptr));
-        y += 32;
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, inputX, y, inputW, 24, hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::ResetSearchOnOpen)), g_instance, nullptr));
-        y += 34;
-        CreateSettingsLabel(hwnd, SettingsControlId::DiagnosticsLabel, labelX, y);
-        y += 24;
-        ApplyControlFont(CreateWindowExW(
-            WS_EX_CLIENTEDGE,
-            L"EDIT",
-            L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-            labelX,
-            y,
-            492,
-            168,
-            hwnd,
-            reinterpret_cast<HMENU>(ControlId(SettingsControlId::DiagnosticsSummary)),
-            g_instance,
-            nullptr));
-        SetWindowSubclass(GetDlgItem(hwnd, ControlId(SettingsControlId::DiagnosticsSummary)), SettingsReadOnlyTextSubclassProc, 1, 0);
-        y += 184;
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, inputX + 48, y, 88, 30, hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::Save)), g_instance, nullptr));
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, inputX + 146, y, 88, 30, hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::Apply)), g_instance, nullptr));
-        ApplyControlFont(CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, inputX + 244, y, 88, 30, hwnd, reinterpret_cast<HMENU>(ControlId(SettingsControlId::Cancel)), g_instance, nullptr));
-        PopulateSettingsWindow(hwnd);
-        SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::SpotlightWidth), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"520–1600"));
-        SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::SpotlightHeight), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"420–1000"));
-        SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::AppSpacing), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"0–28"));
-        SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::WheelSensitivity), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"0.5–3.0"));
-        LayoutSettingsWindow(hwnd);
-        return 0;
-    }
-    case WM_DPICHANGED:
-    {
-        const UINT nextDpi = LOWORD(wParam);
-        const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
-        if (nextDpi > 0 && nextDpi != g_settingsDpi)
-        {
-            g_settingsDpi = nextDpi;
-            if (g_uiFont)
-            {
-                DeleteObject(g_uiFont);
-                g_uiFont = nullptr;
-            }
-        }
-        if (suggested)
-        {
-            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left, suggested->bottom - suggested->top, SWP_NOACTIVATE | SWP_NOZORDER);
-        }
-        LayoutSettingsWindow(hwnd);
-        return 0;
-    }
-    case WM_ERASEBKGND:
-    {
-        RECT r = {}; GetClientRect(hwnd, &r);
-        if (g_settingsBgBrush) FillRect(reinterpret_cast<HDC>(wParam), &r, g_settingsBgBrush);
-        return 1;
-    }
-    case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLORBTN:
-    case WM_CTLCOLORLISTBOX:
-    {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(hdc, g_settingsThemeDark ? RGB(238, 243, 250) : RGB(24, 30, 42));
-        SetBkColor(hdc, g_settingsThemeDark ? RGB(26, 31, 41) : RGB(243, 246, 250));
-        return reinterpret_cast<LRESULT>(g_settingsBgBrush ? g_settingsBgBrush : GetStockObject(NULL_BRUSH));
-    }
-    case WM_CTLCOLOREDIT:
-    {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(hdc, g_settingsThemeDark ? RGB(242, 246, 252) : RGB(20, 24, 32));
-        SetBkColor(hdc, g_settingsThemeDark ? RGB(36, 43, 56) : RGB(255, 255, 255));
-        return reinterpret_cast<LRESULT>(g_settingsCardBrush ? g_settingsCardBrush : GetStockObject(WHITE_BRUSH));
-    }
-    case WM_DRAWITEM:
-    {
-        const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
-        if (dis && dis->CtlID == static_cast<UINT>(ControlId(SettingsControlId::Category)) && dis->itemID != static_cast<UINT>(-1))
-        {
-            HDC hdc = dis->hDC;
-            RECT rc = dis->rcItem;
-            if (g_settingsBgBrush) FillRect(hdc, &rc, g_settingsBgBrush);
-            const bool selected = (dis->itemState & ODS_SELECTED) != 0;
-            const int s = std::max(1, llp::geometry::ScaleDip(1, static_cast<int>(g_settingsDpi)));
-            if (selected)
-            {
-                RECT pill = { rc.left + 2 * s, rc.top + 3 * s, rc.right - 4 * s, rc.bottom - 3 * s };
-                HBRUSH pillBrush = CreateSolidBrush(g_settingsThemeDark ? RGB(44, 56, 76) : RGB(224, 236, 252));
-                HPEN pillPen = CreatePen(PS_SOLID, 1, g_settingsThemeDark ? RGB(66, 92, 128) : RGB(180, 210, 248));
-                HGDIOBJ oldB = SelectObject(hdc, pillBrush);
-                HGDIOBJ oldP = SelectObject(hdc, pillPen);
-                RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom, 10 * s, 10 * s);
-                SelectObject(hdc, oldB); SelectObject(hdc, oldP);
-                DeleteObject(pillBrush); DeleteObject(pillPen);
-                RECT accentBar = { pill.left + 3 * s, pill.top + 7 * s, pill.left + 6 * s, pill.bottom - 7 * s };
-                HBRUSH accBrush = CreateSolidBrush(g_settingsThemeDark ? RGB(56, 189, 248) : RGB(0, 122, 255));
-                FillRect(hdc, &accentBar, accBrush);
-                DeleteObject(accBrush);
-            }
-            wchar_t label[128] = {};
-            const LRESULT len = SendMessageW(dis->hwndItem, LB_GETTEXT, dis->itemID, reinterpret_cast<LPARAM>(label));
-            if (len > 0)
-            {
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, selected
-                    ? (g_settingsThemeDark ? RGB(255, 255, 255) : RGB(0, 92, 210))
-                    : (g_settingsThemeDark ? RGB(196, 206, 222) : RGB(60, 70, 86)));
-                HGDIOBJ oldF = SelectObject(hdc, UiFont());
-                RECT tr = { rc.left + 16 * s, rc.top, rc.right - 8 * s, rc.bottom };
-                DrawTextW(hdc, label, static_cast<int>(len), &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                SelectObject(hdc, oldF);
-            }
-            return TRUE;
-        }
-        break;
-    }
-    case WM_TIMER:
-        if (wParam == SettingsStatsRefreshTimerId && g_settings.lastSettingsPage == 4)
-        {
-            llp::stats::UpdateInputStatsPanel(GetDlgItem(hwnd, ControlId(SettingsControlId::InputStatsCanvas)),
-                g_inputStats.GetSnapshot(), g_adaptivePolicy.darkMode, IsChineseLanguage(SettingsWindowLanguage(hwnd)), static_cast<int>(g_settingsDpi));
-            return 0;
-        }
-        break;
-    case WM_SIZE:
-        LayoutSettingsWindow(hwnd);
-        return 0;
-    case WM_VSCROLL:
-    {
-        int next = g_settingsScrollOffset;
-        const int line = std::max(
-            llp::geometry::ScaleDip(24, static_cast<int>(g_settingsDpi)),
-            llp::geometry::ScaleTextDip(20, static_cast<int>(g_settingsDpi), g_adaptivePolicy.textScalePercent));
-        RECT client = {};
-        GetClientRect(hwnd, &client);
-        switch (LOWORD(wParam))
-        {
-        case SB_LINEUP: next -= line; break;
-        case SB_LINEDOWN: next += line; break;
-        case SB_PAGEUP: next -= client.bottom - client.top; break;
-        case SB_PAGEDOWN: next += client.bottom - client.top; break;
-        case SB_THUMBPOSITION:
-        case SB_THUMBTRACK:
-        {
-            SCROLLINFO info = {};
-            info.cbSize = sizeof(info);
-            info.fMask = SIF_TRACKPOS;
-            GetScrollInfo(hwnd, SB_VERT, &info);
-            next = info.nTrackPos;
-            break;
-        }
-        case SB_TOP: next = 0; break;
-        case SB_BOTTOM: next = g_settingsContentHeight; break;
-        default: return 0;
-        }
-        ScrollSettingsWindow(hwnd, next);
-        return 0;
-    }
-    case WM_MOUSEWHEEL:
-        ScrollSettingsWindow(hwnd, g_settingsScrollOffset - GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA * std::max(
-            llp::geometry::ScaleDip(48, static_cast<int>(g_settingsDpi)),
-            llp::geometry::ScaleTextDip(36, static_cast<int>(g_settingsDpi), g_adaptivePolicy.textScalePercent)));
-        return 0;
-    case WM_THEMECHANGED:
-    case WM_SYSCOLORCHANGE:
-    case WM_SETTINGCHANGE:
-        RefreshAdaptiveEnvironment();
-        LayoutSettingsWindow(hwnd);
-        InvalidateRect(hwnd, nullptr, TRUE);
-        return 0;
-    case WM_COMMAND:
-    {
-        if (g_settingsUpdating) return 0;
-        const auto id = static_cast<SettingsControlId>(LOWORD(wParam));
-        const int notification = HIWORD(wParam);
-        if (id == SettingsControlId::Category && notification == LBN_SELCHANGE)
-        {
-            const int page = static_cast<int>(SendDlgItemMessageW(hwnd, ControlId(id), LB_GETCURSEL, 0, 0));
-            if (page < 0 || page > 5) return 0;
-            g_settingsUpdating = true;
-            const bool valid = ValidateSettingsNumbers(hwnd)
-                && ValidateSettingsFolder(hwnd, ReadSettingsWindowCandidate(hwnd).launchpadFolder);
-            g_settingsUpdating = false;
-            if (!valid) return 0;
-            Settings candidate = g_settings;
-            candidate.lastSettingsPage = page;
-            if (SaveSettings(candidate))
-            {
-                g_settings.lastSettingsPage = page;
-                g_settingsScrollOffset = 0;
-                LayoutSettingsWindow(hwnd);
-            }
-            else
-            {
-                SendDlgItemMessageW(hwnd, ControlId(id), LB_SETCURSEL, g_settings.lastSettingsPage, 0);
-                g_settingsStatus = SettingsText(hwnd, L"Could not save this page. Prior settings were kept.", L"无法保存页面，原设置已保留。");
-                SetControlText(hwnd, SettingsControlId::Status, g_settingsStatus);
-                LayoutSettingsWindow(hwnd);
-            }
-            return 0;
-        }
-        if (id == SettingsControlId::Browse && notification == BN_CLICKED)
-        {
-            IFileOpenDialog* dialog = nullptr;
-            if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
-            {
-                DWORD options = 0;
-                dialog->GetOptions(&options);
-                dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-                dialog->SetTitle(SettingsText(hwnd, L"Choose your Launchpad folder", L"选择启动台文件夹"));
-                if (SUCCEEDED(dialog->Show(hwnd)))
-                {
-                    IShellItem* folder = nullptr;
-                    if (SUCCEEDED(dialog->GetResult(&folder)))
-                    {
-                        PWSTR path = nullptr;
-                        if (SUCCEEDED(folder->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-                        {
-                            SetControlText(hwnd, SettingsControlId::LaunchpadFolder, path);
-                            CoTaskMemFree(path);
-                            ApplySettingsFromWindow(hwnd);
-                        }
-                        folder->Release();
-                    }
-                }
-                dialog->Release();
-            }
-            return 0;
-        }
-        if (id == SettingsControlId::ClearInputStats && notification == BN_CLICKED)
-        {
-            if (MessageBoxW(hwnd, SettingsText(hwnd, L"Clear all local keyboard and mouse statistics?", L"清空全部本地键鼠统计数据？"),
-                SettingsText(hwnd, L"Clear input stats", L"清空键鼠统计"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
-            {
-                g_inputStats.ClearAll();
-                g_inputStats.SaveToFile(GetInputStatsPath(), true);
-                llp::stats::UpdateInputStatsPanel(GetDlgItem(hwnd, ControlId(SettingsControlId::InputStatsCanvas)),
-                    g_inputStats.GetSnapshot(), g_adaptivePolicy.darkMode, IsChineseLanguage(SettingsWindowLanguage(hwnd)), static_cast<int>(g_settingsDpi));
-                g_settingsStatus = SettingsText(hwnd, L"Input statistics cleared.", L"键鼠统计数据已清空。");
-                SetControlText(hwnd, SettingsControlId::Status, g_settingsStatus);
-            }
-            return 0;
-        }
-        if (id == SettingsControlId::ClearHistory && notification == BN_CLICKED)
-        {
-            if (g_historyPersistence.PendingClearRequestId()) return 0;
-            if (MessageBoxW(hwnd, SettingsText(hwnd, L"Clear local launch counts and recent apps? Favorites will be kept.", L"清除本机启动次数与最近使用记录？收藏将保留。"),
-                SettingsText(hwnd, L"Clear launch history", L"清除启动历史"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return 0;
-            const bool clearQueued = g_searchHistoryWritable && g_searchHistoryLoaded
-                && g_historyPersistence.BeginClear(g_searchHistory, g_shellBroker, GetSearchHistoryPath());
-            g_settingsStatus = clearQueued
-                ? SettingsText(hwnd, L"Clearing launch history…", L"正在清除启动历史…")
-                : SettingsText(hwnd, L"History is not writable. Nothing was cleared.", L"历史不可写入，未清除任何记录。");
-            EnableWindow(GetDlgItem(hwnd, ControlId(id)), !clearQueued);
-            SetControlText(hwnd, SettingsControlId::Status, g_settingsStatus);
-            LayoutSettingsWindow(hwnd);
-            return 0;
-        }
-        if (id == SettingsControlId::GlassPreset && notification == CBN_SELCHANGE)
-        {
-            const int presetIndex = static_cast<int>(SendDlgItemMessageW(hwnd, ControlId(id), CB_GETCURSEL, 0, 0));
-            if (presetIndex >= 0 && presetIndex <= 2)
-            {
-                Settings temp = g_settings;
-                ApplyGlassPresetValues(temp, presetIndex);
-                const bool wasUpd = g_settingsUpdating;
-                g_settingsUpdating = true;
-                SetControlText(hwnd, SettingsControlId::GlassBlur, std::to_wstring(temp.glassBlurPercent));
-                SetControlText(hwnd, SettingsControlId::GlassTint, std::to_wstring(temp.glassTintPercent));
-                SetControlText(hwnd, SettingsControlId::GlassRefraction, std::to_wstring(temp.glassRefractionPx));
-                SetControlText(hwnd, SettingsControlId::GlassRim, std::to_wstring(temp.glassRimPercent));
-                g_settingsUpdating = wasUpd;
-            }
-            ApplySettingsFromWindow(hwnd);
-            return 0;
-        }
-        const bool opticalEditCommitted = notification == EN_KILLFOCUS
-            && (id == SettingsControlId::GlassBlur || id == SettingsControlId::GlassTint
-                || id == SettingsControlId::GlassRefraction || id == SettingsControlId::GlassRim);
-        if (opticalEditCommitted)
-        {
-            const bool wasUpd = g_settingsUpdating;
-            g_settingsUpdating = true;
-            SendDlgItemMessageW(hwnd, ControlId(SettingsControlId::GlassPreset), CB_SETCURSEL, 3, 0);
-            g_settingsUpdating = wasUpd;
-            ApplySettingsFromWindow(hwnd);
-            return 0;
-        }
-        const bool comboChanged = notification == CBN_SELCHANGE
-            && (id == SettingsControlId::DisplayMode || id == SettingsControlId::Language || id == SettingsControlId::IconSize);
-        const bool toggleChanged = notification == BN_CLICKED
-            && (id == SettingsControlId::StartWithWindows || id == SettingsControlId::ResetSearchOnOpen
-                || id == SettingsControlId::ShowRecentAndFavorites || id == SettingsControlId::TrackLaunchHistory
-                || id == SettingsControlId::ReduceMotion || id == SettingsControlId::EnableEverythingSearch
-                || id == SettingsControlId::EnableInputStats);
-        const bool editCommitted = notification == EN_KILLFOCUS
-            && (id == SettingsControlId::LaunchpadFolder || id == SettingsControlId::Hotkey
-                || id == SettingsControlId::SpotlightWidth || id == SettingsControlId::SpotlightHeight
-                || id == SettingsControlId::MouseBias
-                || id == SettingsControlId::AppSpacing || id == SettingsControlId::WheelSensitivity);
-        if (comboChanged || toggleChanged || editCommitted)
-        {
-            ApplySettingsFromWindow(hwnd);
-            return 0;
-        }
-        if (LOWORD(wParam) == ControlId(SettingsControlId::Save) || LOWORD(wParam) == IDOK)
-        {
-            if (ApplySettingsFromWindow(hwnd) && IsWindow(hwnd)) CloseSettingsWindow(hwnd);
-            return 0;
-        }
-        if (LOWORD(wParam) == ControlId(SettingsControlId::Apply))
-        {
-            ApplySettingsFromWindow(hwnd);
-            return 0;
-        }
-        if (LOWORD(wParam) == ControlId(SettingsControlId::Cancel) || LOWORD(wParam) == IDCANCEL)
-        {
-            CloseSettingsWindow(hwnd);
-            return 0;
-        }
-        break;
-    }
-    case WmCloseSettingsAfterApply:
-        CloseSettingsWindow(hwnd);
-        return 0;
-    case WM_CLOSE:
-        if (!g_settingsUpdating && !ApplySettingsFromWindow(hwnd)) return 0;
-        if (!IsWindow(hwnd)) return 0;
-        CloseSettingsWindow(hwnd);
-        return 0;
-    case WM_DESTROY:
-        if (g_settingsHwnd == hwnd) g_settingsHwnd = nullptr;
-        return 0;
-    }
-    return DefWindowProcW(hwnd, message, wParam, lParam);
-}
-
 llp::settings_ui::SettingsViewModel BuildSettingsViewModel()
 {
     llp::settings_ui::SettingsViewModel vm;
@@ -10580,7 +9258,7 @@ llp::settings_ui::SettingsViewModel BuildSettingsViewModel()
     vm.catalogItemCount = static_cast<int>(g_items.size());
     vm.dataDirectory = GetLightLaunchpadDataPath();
     vm.statusMessage = g_settingsStatus;
-    vm.versionLabel = L"V1.14";
+    vm.versionLabel = L"V2.0";
     return vm;
 }
 
@@ -10608,9 +9286,9 @@ bool ApplySettingsFromViewModel(const llp::settings_ui::SettingsViewModel& vm, s
     candidate.enableInlineCalculator = vm.enableInlineCalculator;
     candidate.glassPreset = vm.glassPreset;
     candidate.glassBlurPercent = std::clamp(vm.glassBlurPercent, 0, 100);
-    candidate.glassTintPercent = std::clamp(vm.glassTintPercent, 0, 40);
-    candidate.glassRefractionPx = std::clamp(vm.glassRefractionPx, 0, 60);
-    candidate.glassRimPercent = std::clamp(vm.glassRimPercent, 0, 150);
+    candidate.glassTintPercent = std::clamp(vm.glassTintPercent, 0, 60);
+    candidate.glassRefractionPx = std::clamp(vm.glassRefractionPx, 0, 45);
+    candidate.glassRimPercent = std::clamp(vm.glassRimPercent, 0, 120);
     candidate.spotlightMouseBiasPercent = std::clamp(vm.spotlightMouseBiasPercent, 0, 100);
 
     int reservedHotkeyId = 0;
@@ -10661,13 +9339,21 @@ bool ApplySettingsFromViewModel(const llp::settings_ui::SettingsViewModel& vm, s
         g_inputStats.SetEnabled(candidate.enableInputStats);
         g_inputStats.SyncRawInputRegistration(g_hwnd);
     }
-    if (candidate.reduceMotion != previous.reduceMotion) RefreshAdaptiveEnvironment();
+    const bool modeChanged = ContainsIgnoreCase(candidate.displayMode, L"Spotlight") != ContainsIgnoreCase(previous.displayMode, L"Spotlight");
+    const bool languageChanged = candidate.language != previous.language;
+    if (candidate.reduceMotion != previous.reduceMotion || modeChanged) RefreshAdaptiveEnvironment();
+    SyncLiquidRendererSettingsFromConfig();
     RebuildFiltered();
     const bool geometryChanged = candidate.spotlightWidth != previous.spotlightWidth || candidate.spotlightHeight != previous.spotlightHeight;
-    if (geometryChanged) ReleaseSpotlightBackdrop();
+    if (geometryChanged || modeChanged) ReleaseSpotlightBackdrop();
+    if (modeChanged && g_hwnd)
+    {
+        if (!IsSpotlightMode()) g_materialRenderer.Hide();
+        SetSpotlightLayeredOpacity(IsSpotlightMode() ? 255 : 0);
+    }
     PositionWindow();
     if (ContainsIgnoreCase(candidate.displayMode, L"Spotlight") && g_hwnd && IsWindowVisible(g_hwnd)
-        && (geometryChanged || candidate.reduceMotion != previous.reduceMotion))
+        && (geometryChanged || modeChanged || languageChanged || candidate.reduceMotion != previous.reduceMotion))
     {
         RebuildVisibleMaterialRenderer();
     }
@@ -10690,10 +9376,11 @@ llp::settings_ui::SettingsCallbacks BuildSettingsStudioCallbacks()
     cb.previewGlass = [](const llp::settings_ui::SettingsViewModel& vm) {
         g_settings.glassPreset = vm.glassPreset;
         g_settings.glassBlurPercent = std::clamp(vm.glassBlurPercent, 0, 100);
-        g_settings.glassTintPercent = std::clamp(vm.glassTintPercent, 0, 40);
-        g_settings.glassRefractionPx = std::clamp(vm.glassRefractionPx, 0, 60);
-        g_settings.glassRimPercent = std::clamp(vm.glassRimPercent, 0, 150);
+        g_settings.glassTintPercent = std::clamp(vm.glassTintPercent, 0, 60);
+        g_settings.glassRefractionPx = std::clamp(vm.glassRefractionPx, 0, 45);
+        g_settings.glassRimPercent = std::clamp(vm.glassRimPercent, 0, 120);
         g_settings.spotlightMouseBiasPercent = std::clamp(vm.spotlightMouseBiasPercent, 0, 100);
+        SyncLiquidRendererSettingsFromConfig();
         if (g_hwnd && IsWindowVisible(g_hwnd)) RequestSearchRepaint(g_hwnd, true);
     };
     cb.browseFolder = [](HWND owner, std::wstring& selectedFolder) -> bool {
@@ -10767,8 +9454,10 @@ llp::settings_ui::SettingsCallbacks BuildSettingsStudioCallbacks()
         g_inputStats.SetEnabled(g_settings.enableInputStats);
         g_inputStats.SyncRawInputRegistration(g_hwnd);
         RefreshAdaptiveEnvironment();
+        SyncLiquidRendererSettingsFromConfig();
         RebuildFiltered();
         PositionWindow();
+        if (IsSpotlightMode() && g_hwnd && IsWindowVisible(g_hwnd)) RebuildVisibleMaterialRenderer();
         RequestSearchRepaint(g_hwnd, true);
     };
     cb.readInputStats = []() { g_inputStats.FlushActiveAppFocus(); return g_inputStats.GetSnapshot(); };
@@ -11065,33 +9754,50 @@ void ShowTrayMenu()
 {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, TrayOpenCommand, Text(L"Open launchpad", L"打开启动台"));
-    AppendMenuW(menu, MF_STRING, TrayOpenFolderCommand, Text(L"Open folder", L"打开文件夹"));
-    AppendMenuW(menu, MF_STRING, TrayRefreshCommand, Text(L"Refresh", L"刷新"));
-    AppendMenuW(menu, MF_STRING, TrayClipboardCommand, Text(L"Clipboard History (Alt+V)", L"剪贴板历史 (Alt+V)"));
+    AppendMenuW(menu, MF_STRING, TrayOpenCommand, Text(L"Open LightLaunchpad", L"打开 LightLaunchpad"));
+    AppendMenuW(menu, MF_STRING, TrayClipboardCommand, Text(L"Clipboard History\tAlt+V", L"剪贴板历史\tAlt+V"));
+    AppendMenuW(menu, MF_STRING, TrayRefreshCommand, Text(L"Refresh Index", L"刷新应用索引"));
+
+    // Active runtime utilities appear only when running (quick emergency stop without bloat)
     const auto awakeStatus = llp::quicktools::GetKeepAwakeStatus();
-    const std::wstring awakeLabel = awakeStatus.active
-        ? (std::wstring(Text(L"Keep Awake (", L"防休眠模式 (")) + awakeStatus.label + L")")
-        : Text(L"Keep Awake (Caffeine)", L"防休眠模式（咖啡因）");
-    AppendMenuW(menu, MF_STRING | (awakeStatus.active ? MF_CHECKED : MF_UNCHECKED), TrayKeepAwakeCommand, awakeLabel.c_str());
     const auto clickerStatus = llp::quicktools::GetAutoClickerStatus();
-    const std::wstring clickerLabel = clickerStatus.active
-        ? (std::wstring(Text(L"Auto Clicker (", L"鼠标连点器 (")) + clickerStatus.label + L")\tCtrl+Alt+D")
-        : Text(L"Auto Clicker\tCtrl+Alt+D", L"鼠标连点器\tCtrl+Alt+D");
-    AppendMenuW(menu, MF_STRING | (clickerStatus.active ? MF_CHECKED : MF_UNCHECKED), TrayAutoClickerCommand, clickerLabel.c_str());
-    AppendMenuW(menu, MF_STRING, TrayColorPickerCommand, Text(L"Screen Color Picker (>color)", L"屏幕取色器 (>color)"));
-    if (llp::quicktools::GetPinnedImageCount() > 0)
+    const auto timerStatus = llp::quicktools::GetFocusTimerStatus();
+    const size_t pinCount = llp::quicktools::GetPinnedImageCount();
+    if (awakeStatus.active || clickerStatus.active || timerStatus.active || pinCount > 0)
     {
-        AppendMenuW(menu, MF_STRING, TrayClosePinsCommand, Text(L"Close All Pinned Images", L"关闭全部屏幕贴图"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        if (clickerStatus.active)
+        {
+            const std::wstring lbl = std::wstring(Text(L"Stop Auto Clicker (", L"停止连点器 (")) + clickerStatus.label + L")\tCtrl+Alt+D";
+            AppendMenuW(menu, MF_STRING | MF_CHECKED, TrayAutoClickerCommand, lbl.c_str());
+        }
+        if (timerStatus.active)
+        {
+            const std::wstring lbl = std::wstring(Text(L"Stop Focus Timer (", L"停止专注倒计时 (")) + timerStatus.label + L")";
+            AppendMenuW(menu, MF_STRING | MF_CHECKED, TrayStopTimerCommand, lbl.c_str());
+        }
+        if (awakeStatus.active)
+        {
+            const std::wstring lbl = std::wstring(Text(L"Disable Keep Awake (", L"关闭防休眠 (")) + awakeStatus.label + L")";
+            AppendMenuW(menu, MF_STRING | MF_CHECKED, TrayKeepAwakeCommand, lbl.c_str());
+        }
+        if (pinCount > 0)
+        {
+            AppendMenuW(menu, MF_STRING, TrayClosePinsCommand, Text(L"Close All Pinned Images", L"关闭全部屏幕贴图"));
+        }
     }
-    AppendMenuW(menu, MF_STRING, TrayInputStatsCommand, Text(L"Input Stats", L"键鼠统计"));
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, TraySettingsCommand, Text(L"Settings\tCtrl+,", L"设置\tCtrl+,"));
+    AppendMenuW(menu, MF_STRING, TrayOpenFolderCommand, Text(L"Open Apps Folder", L"打开应用文件夹"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, TrayExitCommand, Text(L"Exit", L"退出"));
     POINT point = {};
     GetCursorPos(&point);
+    struct TrayModalGuard { int& d; TrayModalGuard(int& v) : d(v) { ++d; } ~TrayModalGuard() { --d; } } modal(g_modalDialogDepth);
     SetForegroundWindow(g_hwnd);
     TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, g_hwnd, nullptr);
+    PostMessageW(g_hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 }
 
@@ -11224,54 +9930,95 @@ void ShowWorkspaceContextMenu(POINT point)
 
 HFONT CreateSearchInputFont()
 {
-    return CreateFontW(26, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    return CreateFontW(-ScaleTextDip(26), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 }
 
 int MeasureSearchPrefixGdi(HWND hwnd, const std::wstring& text, size_t position)
 {
-    HDC dc = GetDC(hwnd);
-    if (!dc) return 0;
+    if (text.empty()) return 0;
+    if (!g_dwriteFactory) InitializeDirectRenderer();
+    RECT client = {}; GetClientRect(hwnd, &client);
+    const auto metrics = CurrentSceneMetrics(client);
+    IDWriteTextLayout* layout = nullptr;
+    if (SUCCEEDED(llp::material::CreateSpotlightSearchLayout(g_dwriteFactory, text,
+        static_cast<float>(metrics.searchFontPx), static_cast<float>(metrics.searchText.right-metrics.searchText.left),
+        static_cast<float>(metrics.searchText.bottom-metrics.searchText.top), &layout)))
+    {
+        FLOAT x = 0, y = 0; DWRITE_HIT_TEST_METRICS hit = {};
+        const HRESULT result = layout->HitTestTextPosition(static_cast<UINT32>(std::min(position, text.size())), FALSE, &x, &y, &hit);
+        layout->Release();
+        if (SUCCEEDED(result)) return static_cast<int>(std::ceil(x));
+    }
+    HDC dc = GetDC(hwnd); if (!dc) return 0;
     HFONT font = CreateSearchInputFont();
-    HGDIOBJ oldFont = SelectObject(dc, font);
+    HGDIOBJ previous = SelectObject(dc, font);
     const int width = MeasureTextWidthGdi(dc, text.substr(0, std::min(position, text.size())));
-    SelectObject(dc, oldFont);
-    DeleteObject(font);
-    ReleaseDC(hwnd, dc);
+    SelectObject(dc, previous); DeleteObject(font); ReleaseDC(hwnd, dc);
     return width;
 }
 
 size_t SearchTextPositionFromClientX(HWND hwnd, int clientX)
 {
-    RECT client = {};
-    GetClientRect(hwnd, &client);
-    const RECT textRect = SearchTextRect(SearchRect(client));
+    RECT client = {}; GetClientRect(hwnd, &client);
+    const auto metrics = CurrentSceneMetrics(client);
+    const auto& bounds = metrics.searchText;
     const std::wstring text = SearchCommittedText();
-    const int contentX = clientX - textRect.left + g_searchTextOffset;
-    int previousWidth = 0;
-    for (size_t position = 1; position <= text.size(); ++position)
+    if (text.empty()) return 0;
+    if (!g_dwriteFactory) InitializeDirectRenderer();
+    IDWriteTextLayout* layout = nullptr;
+    if (SUCCEEDED(llp::material::CreateSpotlightSearchLayout(g_dwriteFactory, text,
+        static_cast<float>(metrics.searchFontPx), static_cast<float>(bounds.right-bounds.left),
+        static_cast<float>(bounds.bottom-bounds.top), &layout)))
     {
-        const unsigned int current = static_cast<unsigned short>(text[position - 1]);
-        if (current >= 0xD800 && current <= 0xDBFF && position < text.size()) continue;
+        BOOL trailing = FALSE, inside = FALSE; DWRITE_HIT_TEST_METRICS hit = {};
+        const HRESULT result = layout->HitTestPoint(static_cast<float>(clientX-bounds.left+g_searchTextOffset),
+            static_cast<float>(bounds.bottom-bounds.top)*.5f, &trailing, &inside, &hit);
+        layout->Release();
+        if (SUCCEEDED(result)) return std::min(text.size(), static_cast<size_t>(hit.textPosition)+(trailing?hit.length:0));
+    }
+    const int contentX = clientX-bounds.left+g_searchTextOffset;
+    int previous = 0;
+    for (size_t position=1; position<=text.size(); ++position)
+    {
+        const unsigned int character = static_cast<unsigned short>(text[position-1]);
+        if (character>=0xD800 && character<=0xDBFF && position<text.size()) continue;
         const int width = MeasureSearchPrefixGdi(hwnd, text, position);
-        if (contentX < previousWidth + (width - previousWidth) / 2) return position - 1;
-        previousWidth = width;
+        if (contentX < previous+(width-previous)/2) return position-1;
+        previous=width;
     }
     return text.size();
 }
 
 POINT SearchCaretClientPoint(HWND hwnd)
 {
-    RECT client = {};
-    GetClientRect(hwnd, &client);
-    const RECT textRect = SearchTextRect(SearchRect(client));
-    const std::wstring displayText = SearchDisplayText();
-    const int caretWidth = MeasureSearchPrefixGdi(hwnd, displayText, g_searchInput.DisplayCaret());
-    const int totalWidth = MeasureSearchPrefixGdi(hwnd, displayText, displayText.size());
-    UpdateSearchTextOffset(caretWidth, totalWidth, std::max(1L, textRect.right - textRect.left - 4));
-    return {
-        std::clamp(textRect.left + caretWidth - g_searchTextOffset, textRect.left + 1, textRect.right - 2),
-        textRect.bottom - 8
-    };
+    RECT client = {}; GetClientRect(hwnd, &client);
+    const auto metrics = CurrentSceneMetrics(client);
+    const auto& bounds = metrics.searchText;
+    const std::wstring text = SearchDisplayText();
+    int caretWidth = 0, totalWidth = 0;
+    if (!text.empty())
+    {
+        if (!g_dwriteFactory) InitializeDirectRenderer();
+        IDWriteTextLayout* layout = nullptr;
+        bool measured = false;
+        if (SUCCEEDED(llp::material::CreateSpotlightSearchLayout(g_dwriteFactory, text,
+            static_cast<float>(metrics.searchFontPx), static_cast<float>(bounds.right-bounds.left),
+            static_cast<float>(bounds.bottom-bounds.top), &layout)))
+        {
+            FLOAT x = 0, y = 0; DWRITE_HIT_TEST_METRICS hit = {}; DWRITE_TEXT_METRICS full = {};
+            measured = SUCCEEDED(layout->HitTestTextPosition(static_cast<UINT32>(std::min(g_searchInput.DisplayCaret(), text.size())), FALSE, &x, &y, &hit))
+                && SUCCEEDED(layout->GetMetrics(&full));
+            if (measured) { caretWidth = static_cast<int>(std::ceil(x)); totalWidth = static_cast<int>(std::ceil(full.widthIncludingTrailingWhitespace)); }
+            layout->Release();
+        }
+        if (!measured)
+        {
+            caretWidth = MeasureSearchPrefixGdi(hwnd, text, g_searchInput.DisplayCaret());
+            totalWidth = MeasureSearchPrefixGdi(hwnd, text, text.size());
+        }
+    }
+    UpdateSearchTextOffset(caretWidth, totalWidth, std::max(1, bounds.right-bounds.left-4));
+    return { std::clamp(bounds.left+caretWidth-g_searchTextOffset, bounds.left+1, bounds.right-2), bounds.bottom-8 };
 }
 
 void UpdateImeWindowPosition(HWND hwnd)
@@ -11754,6 +10501,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (LOWORD(wParam) == TrayAutoClickerCommand) { llp::quicktools::ToggleAutoClicker(); }
         if (LOWORD(wParam) == TrayColorPickerCommand) { llp::quicktools::StartScreenColorPicker(hwnd); }
         if (LOWORD(wParam) == TrayClosePinsCommand) { llp::quicktools::CloseAllPinnedImages(); }
+        if (LOWORD(wParam) == TrayStopTimerCommand) { llp::quicktools::StopFocusTimer(); }
         if (LOWORD(wParam) == TrayInputStatsCommand) { g_settings.lastSettingsPage = 5; ShowSettingsWindow(); }
         if (LOWORD(wParam) == TraySettingsCommand) ShowSettingsWindow();
         if (LOWORD(wParam) == TrayExitCommand) DestroyWindow(hwnd);
@@ -11901,6 +10649,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         if (wParam == InputStatsSaveTimerId)
         {
+            llp::vault::VaultStore::Instance().CheckIdleAutoLock(15);
             g_inputStats.SaveToFile(GetInputStatsPath());
             if (g_trayIconAdded && g_hwnd)
             {
@@ -12349,9 +11098,169 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             RequestOrganizationUndo();
             return 0;
         }
+        if (IsSpotlightMode() && control && wParam == L'K' && !g_filtered.empty())
+        {
+            const int targetIdx = (g_spotlightState.Focus() == llp::interaction::FocusArea::Results)
+                ? std::clamp(g_spotlightState.FocusedResultIndex(), 0, static_cast<int>(g_filtered.size()) - 1)
+                : 0;
+            const int itemIndex = g_filtered[static_cast<size_t>(targetIdx)];
+            if (itemIndex < 0 || itemIndex >= static_cast<int>(g_items.size())) return 0;
+            const auto item = g_items[static_cast<size_t>(itemIndex)];
+            const std::wstring currentQuery = SearchCommittedText();
+
+            HMENU actionMenu = CreatePopupMenu();
+            if (actionMenu)
+            {
+                std::vector<std::function<void()>> handlers;
+                if (item.stableId.rfind(L"cmd:", 0) == 0)
+                {
+                    const size_t ci = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 4, nullptr, 10));
+                    if (ci < g_activeCommandMatches.size())
+                    {
+                        const auto cand = g_activeCommandMatches[ci];
+                        if (!cand.fillQueryText.empty())
+                        {
+                            const std::wstring fill = cand.fillQueryText;
+                            AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Fill into Search\tEnter", L"填入搜索框\tEnter"));
+                            handlers.push_back([fill]() {
+                                g_searchInput.SetText(fill);
+                                g_spotlightState.Open();
+                                g_searchInputActive = true;
+                                SearchTextChanged(g_hwnd, true);
+                            });
+                        }
+                        for (const auto& act : cand.secondaryActions)
+                        {
+                            const std::wstring lbl = act.shortcutHint.empty() ? act.title : (act.title + L"\t" + act.shortcutHint);
+                            AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), lbl.c_str());
+                            auto fn = act.run;
+                            handlers.push_back([fn, currentQuery]() {
+                                HideNativeUi();
+                                llp::core::QueryContext qctx;
+                                qctx.rawQuery = currentQuery;
+                                qctx.isSpotlight = true;
+                                qctx.isChinese = IsChineseLanguage(g_settings.language);
+                                qctx.hostHwnd = g_hwnd;
+                                qctx.targetExternalHwnd = g_lastExternalForegroundHwnd;
+                                std::wstring st;
+                                if (fn) fn(qctx, st);
+                                if (!st.empty()) g_settingsStatus = st;
+                            });
+                        }
+                    }
+                }
+                else if (item.stableId.rfind(L"clip:", 0) == 0)
+                {
+                    const size_t ci = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 5, nullptr, 10));
+                    if (ci < g_activeClipMatches.size())
+                    {
+                        const auto clipCopy = g_activeClipMatches[ci];
+                        AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Copy Original\tEnter", L"复制原始内容\tEnter"));
+                        handlers.push_back([clipCopy]() {
+                            HideNativeUi();
+                            g_clipboardStore.RestoreToSystemClipboard(g_hwnd, clipCopy, false);
+                        });
+                        AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Copy Plain Text", L"复制纯文本"));
+                        handlers.push_back([clipCopy]() {
+                            HideNativeUi();
+                            g_clipboardStore.RestoreToSystemClipboard(g_hwnd, clipCopy, true);
+                        });
+                    }
+                }
+                else if (item.stableId.rfind(L"hotword:", 0) == 0)
+                {
+                    const size_t hi = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 8, nullptr, 10));
+                    if (hi < g_activeHotwordMatches.size())
+                    {
+                        const auto hwCopy = g_activeHotwordMatches[hi];
+                        AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Execute Command\tEnter", L"执行指令\tEnter"));
+                        handlers.push_back([hwCopy]() {
+                            HideNativeUi();
+                            std::wstring st;
+                            bool openS = false, openSt = false;
+                            llp::hotwords::ExecuteHotword(hwCopy, g_hwnd, st, openS, openSt, g_lastExternalForegroundHwnd);
+                            if (!st.empty()) g_settingsStatus = st;
+                        });
+                        const std::wstring trig = L">" + hwCopy.entry.trigger;
+                        AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Copy Trigger", L"复制指令前缀"));
+                        handlers.push_back([trig]() {
+                            WriteClipboardText(g_hwnd, trig);
+                            HideNativeUi();
+                        });
+                    }
+                }
+                else if (!item.sourcePath.empty())
+                {
+                    const std::wstring pathCopy = item.sourcePath;
+                    AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Open / Launch\tEnter", L"打开 / 启动\tEnter"));
+                    handlers.push_back([pathCopy]() {
+                        if (g_shellBroker.RequestLaunch(pathCopy) != 0)
+                        {
+                            if (g_spotlightFlowProbe.active) g_spotlightFlowProbe.requestedPaths.push_back(pathCopy);
+                            HideNativeUi();
+                        }
+                    });
+
+                    AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Run as Administrator", L"以管理员身份运行"));
+                    handlers.push_back([pathCopy]() {
+                        HideNativeUi();
+                        ShellExecuteW(g_hwnd, L"runas", pathCopy.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    });
+
+                    AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Reveal in Explorer\tCtrl+Enter", L"打开所在文件夹\tCtrl+Enter"));
+                    handlers.push_back([pathCopy]() {
+                        HideNativeUi();
+                        OpenItemLocation(pathCopy);
+                    });
+
+                    AppendMenuW(actionMenu, MF_STRING, 7001 + static_cast<UINT_PTR>(handlers.size()), Text(L"Copy Full Path\tCtrl+C", L"复制完整路径\tCtrl+C"));
+                    handlers.push_back([pathCopy]() {
+                        WriteClipboardText(g_hwnd, pathCopy);
+                        HideNativeUi();
+                    });
+                }
+
+                if (!handlers.empty())
+                {
+                    // Anchor menu near the focused tile rather than hardcoded bottom-right corner
+                    POINT anchor{};
+                    bool anchored = false;
+                    for (const auto& h : g_hits)
+                    {
+                        if (h.itemIndex == targetIdx)
+                        {
+                            anchor = { h.bounds.right, h.bounds.bottom };
+                            ClientToScreen(hwnd, &anchor);
+                            anchored = true;
+                            break;
+                        }
+                    }
+                    if (!anchored)
+                    {
+                        RECT wr{};
+                        GetWindowRect(hwnd, &wr);
+                        anchor = { wr.right - 24, wr.bottom - 24 };
+                    }
+                    struct ModalGuard { int& d; ModalGuard(int& v) : d(v) { ++d; } ~ModalGuard() { --d; } } guard(g_modalDialogDepth);
+                    SetForegroundWindow(hwnd);
+                    const int cmd = TrackPopupMenu(actionMenu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN, anchor.x, anchor.y, 0, hwnd, nullptr);
+                    PostMessageW(hwnd, WM_NULL, 0, 0);
+                    if (cmd >= 7001 && static_cast<size_t>(cmd - 7001) < handlers.size())
+                    {
+                        handlers[static_cast<size_t>(cmd - 7001)]();
+                    }
+                }
+                DestroyMenu(actionMenu);
+            }
+            return 0;
+        }
         if (IsSpotlightMode() && wParam == VK_TAB)
         {
-            g_spotlightState.Tab(shift, true);
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            const auto aux = CurrentSceneMetrics(client).auxiliary;
+            const bool hasAux = (aux.right > aux.left) && (aux.bottom > aux.top);
+            g_spotlightState.Tab(shift, hasAux);
             ApplySpotlightInteractionState(true);
             return 0;
         }
@@ -12364,9 +11273,43 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             SearchCaretChanged(hwnd);
             return 0;
         }
-        if (searchFocused && control && wParam == L'C')
+        if (control && wParam == L'C')
         {
-            WriteClipboardText(hwnd, g_searchInput.SelectedText());
+            const std::wstring selText = searchFocused ? g_searchInput.SelectedText() : L"";
+            if (!selText.empty())
+            {
+                WriteClipboardText(hwnd, selText);
+                return 0;
+            }
+            if (IsSpotlightMode() && !g_filtered.empty())
+            {
+                const int targetIdx = (g_spotlightState.Focus() == llp::interaction::FocusArea::Results)
+                    ? std::clamp(g_spotlightState.FocusedResultIndex(), 0, static_cast<int>(g_filtered.size()) - 1)
+                    : 0;
+                const auto& item = g_items[g_filtered[static_cast<size_t>(targetIdx)]];
+                if (item.stableId.rfind(L"cmd:", 0) == 0)
+                {
+                    const size_t ci = static_cast<size_t>(std::wcstoul(item.stableId.c_str() + 4, nullptr, 10));
+                    if (ci < g_activeCommandMatches.size() && !g_activeCommandMatches[ci].copyPayload.empty())
+                    {
+                        WriteClipboardText(hwnd, g_activeCommandMatches[ci].copyPayload);
+                        HideNativeUi();
+                        return 0;
+                    }
+                }
+                if (item.stableId.rfind(L"calc:", 0) == 0)
+                {
+                    WriteClipboardText(hwnd, item.stableId.substr(5));
+                    HideNativeUi();
+                    return 0;
+                }
+                if (!item.sourcePath.empty())
+                {
+                    WriteClipboardText(hwnd, item.sourcePath);
+                    HideNativeUi();
+                    return 0;
+                }
+            }
             return 0;
         }
         if (searchFocused && control && wParam == L'X')
@@ -12399,6 +11342,26 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
             if (IsSpotlightMode())
             {
+                if (control)
+                {
+                    if (!g_filtered.empty())
+                    {
+                        const int targetIdx = (g_spotlightState.Focus() == llp::interaction::FocusArea::Results)
+                            ? std::clamp(g_spotlightState.FocusedResultIndex(), 0, static_cast<int>(g_filtered.size()) - 1)
+                            : 0;
+                        const int itemIdx = g_filtered[static_cast<size_t>(targetIdx)];
+                        if (itemIdx >= 0 && itemIdx < static_cast<int>(g_items.size()))
+                        {
+                            const auto& item = g_items[static_cast<size_t>(itemIdx)];
+                            if (!item.sourcePath.empty())
+                            {
+                                HideNativeUi();
+                                OpenItemLocation(item.sourcePath);
+                            }
+                        }
+                    }
+                    return 0; // Never fall through to primary Enter (prevents accidental kill/launch)
+                }
                 const auto action = g_spotlightState.Enter();
                 if (action == llp::interaction::EnterAction::LaunchFirstResult)
                 {
@@ -12573,8 +11536,47 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             ResetDragState();
         }
         return 0;
+    case llp::vault::kMsgVaultContextUpdated:
+        if (IsWindowVisible(hwnd) && IsSpotlightMode())
+        {
+            RebuildFiltered();
+            RequestSearchRepaint(hwnd, true);
+        }
+        return 0;
+
+    case llp::vault::kMsgVaultReopenSpotlight:
+        if (IsSpotlightMode())
+        {
+            const HWND savedExternalFg = g_lastExternalForegroundHwnd;
+            std::wstring restoreQuery = g_searchInput.Text();
+            size_t qs = 0;
+            while (qs < restoreQuery.size() && std::iswspace(restoreQuery[qs])) ++qs;
+            const std::wstring lowerQ = ToLower(restoreQuery.substr(qs));
+            if (!(lowerQ == L"pw" || lowerQ.rfind(L"pw ", 0) == 0 || lowerQ == L"vault" || lowerQ.rfind(L"vault ", 0) == 0))
+            {
+                restoreQuery = L"pw ";
+            }
+            ShowNativeUi();
+            if (savedExternalFg && IsWindow(savedExternalFg) && !llp::vault::IsSystemShellWindow(savedExternalFg))
+            {
+                g_lastExternalForegroundHwnd = savedExternalFg;
+            }
+            g_searchInput.Reset(restoreQuery);
+            SearchTextChanged(hwnd, true);
+        }
+        return 0;
+
+    case WM_WTSSESSION_CHANGE:
+        if (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT)
+        {
+            llp::vault::VaultStore::Instance().Lock();
+        }
+        return 0;
+
     case WM_DESTROY:
     {
+        WTSUnRegisterSessionNotification(hwnd);
+        llp::vault::LoginMonitor::Stop();
         if (g_desktopSwitchHook)
         {
             UnhookWinEvent(g_desktopSwitchHook);
@@ -12813,6 +11815,8 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     AppendStartupLog(L"singleton-primary", true, LLP_SINGLETON_NAME_WIDE);
 
     LoadSettings();
+    llp::material::RequestLiquidFrameExport(CommandLineValue(L"--export-render"));
+    llp::material::RequestLiquidPresentExport(CommandLineValue(L"--export-presents"));
     RefreshAdaptiveEnvironment();
     ApplyAdaptiveTestOverrides();
     g_settingsLoadedTick = GetTickCount64();
@@ -12865,6 +11869,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
         if (initialDpi > 0) g_windowDpi = initialDpi;
     }
     AppendStartupLog(L"window-created", true, LLP_WINDOW_CLASS_NAME_WIDE);
+    llp::render::DynamicPill::Initialize(g_hwnd);
     g_desktopSwitchHook = SetWinEventHook(
         EVENT_SYSTEM_DESKTOPSWITCH,
         EVENT_SYSTEM_DESKTOPSWITCH,
@@ -12889,6 +11894,15 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     AppendStartupLog(L"shell-broker", shellBrokerStarted, shellBrokerStarted ? L"dedicated STA queued" : L"thread creation failed");
     g_inputStats.LoadFromFile(GetInputStatsPath());
     llp::hotwords::SetQuickToolExecutor(llp::quicktools::ExecuteBuiltinQuickTool);
+    g_commandRegistry.Clear();
+    g_commandRegistry.RegisterProvider(llp::core::CreateDiscoveryProvider());
+    g_commandRegistry.RegisterProvider(llp::core::CreateWindowSwitchProvider());
+    g_commandRegistry.RegisterProvider(llp::core::CreateProcessKillProvider());
+    g_commandRegistry.RegisterProvider(llp::core::CreateCalculatorProvider());
+    g_commandRegistry.RegisterProvider(llp::vault::CreateVaultSearchProvider());
+    llp::vault::SetVaultModalDepthCallback([](int d) { g_modalDialogDepth = std::max(0, g_modalDialogDepth + d); });
+    WTSRegisterSessionNotification(g_hwnd, NOTIFY_FOR_THIS_SESSION);
+    llp::vault::LoginMonitor::Start(g_hwnd);
     if (!g_hotwords.LoadFromFile(GetHotwordsPath())) g_hotwords.SaveToFile(GetHotwordsPath());
     g_clipboardStore.SetCacheDirectory(GetClipboardCachePath());
     g_clipboardStore.LoadFromFile(GetClipboardHistoryPath());
@@ -12907,7 +11921,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
         EVENT_SYSTEM_FOREGROUND,
         nullptr,
         [](HWINEVENTHOOK, DWORD, HWND hwndFg, LONG, LONG, DWORD, DWORD) {
-            if (hwndFg) g_lastExternalForegroundHwnd = hwndFg;
+            if (hwndFg && !llp::vault::IsSystemShellWindow(hwndFg)) g_lastExternalForegroundHwnd = hwndFg;
             g_inputStats.OnForegroundWindowChanged(hwndFg);
         },
         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -13074,6 +12088,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
                     : 0;
             }
         }
+        SyncLiquidRendererSettingsFromConfig();
         materialProbeState.request = request;
         materialProbeRenderer->Show(std::move(request));
         if (evidenceScene) materialProbeRenderer->Submit(std::move(evidenceScene));
@@ -13092,24 +12107,6 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     MSG msg = {};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0)
     {
-        const HWND previousFocus = GetFocus();
-        if (g_settingsHwnd && IsDialogMessageW(g_settingsHwnd, &msg))
-        {
-            const HWND focus = GetFocus();
-            const bool keyboardInput = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
-            if (g_settingsHwnd && (focus != previousFocus || keyboardInput) && IsChild(g_settingsHwnd, focus))
-            {
-                RECT bounds = {}, client = {};
-                GetWindowRect(focus, &bounds);
-                MapWindowPoints(nullptr, g_settingsHwnd, reinterpret_cast<POINT*>(&bounds), 2);
-                GetClientRect(g_settingsHwnd, &client);
-                const int margin = llp::geometry::ScaleDip(8, static_cast<int>(g_settingsDpi));
-                const int delta = bounds.top < margin ? bounds.top - margin
-                    : (bounds.bottom > client.bottom - margin ? bounds.bottom - client.bottom + margin : 0);
-                if (delta) ScrollSettingsWindow(g_settingsHwnd, g_settingsScrollOffset + delta);
-            }
-            continue;
-        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -13127,3 +12124,4 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     if (comInitialized) CoUninitialize();
     return static_cast<int>(msg.wParam);
 }
+

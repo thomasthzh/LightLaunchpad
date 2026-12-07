@@ -1,5 +1,7 @@
 param(
-    [string]$EvidenceDirectory = ''
+    [string]$EvidenceDirectory = '',
+    [ValidateSet('actual-monitor', 'dpi-100-text-100', 'dpi-150-text-150-solid-reduced-motion', 'dpi-200-text-200-high-contrast')]
+    [string[]]$CaseName = @('actual-monitor', 'dpi-100-text-100', 'dpi-150-text-150-solid-reduced-motion', 'dpi-200-text-200-high-contrast')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,6 +52,234 @@ function Save-LlpWindowEvidence {
     }
     try { $llpBitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png) }
     finally { $llpBitmap.Dispose() }
+}
+
+function Test-LlpSettingsPages {
+    param([IntPtr]$Window, [string]$CaseName, [string]$EvidenceRoot, [int]$EffectiveDpi)
+    $llpPageControls = @{
+        0 = @(3004, 3005, 3010, 3023, 3024)
+        1 = @(3002, 3014, 3033, 3034, 3036, 3021)
+        2 = @(3006, 3007, 3035, 3025, 3029)
+        3 = @(3001, 3032, 3003, 3008, 3009, 3020, 3022, 3026, 3027)
+        4 = @(3015, 3028)
+    }
+    $llpPageNames = @('general', 'search-hotkey', 'appearance', 'apps-layout', 'advanced')
+    $llpCategoryKeywords = @('General', 'Search', 'Appearance', 'Apps', 'Advanced')
+    $llpGeometryEvidence = [System.Collections.Generic.List[object]]::new()
+    # Capture all page layouts before the separate semantic UIA gate, so a client
+    # provider failure does not discard useful native geometry and screenshot evidence.
+    for ($llpPage = 0; $llpPage -lt 5; $llpPage++) {
+        [LightLaunchpadAdaptiveProbeNative]::SelectSettingsCategory($Window, $llpPage)
+        foreach ($llpGroup in $llpPageControls.GetEnumerator()) {
+            foreach ($llpId in $llpGroup.Value) {
+                $llpControl = [LightLaunchpadAdaptiveProbeNative]::GetDlgItem($Window, $llpId)
+                Assert-True ($llpControl -ne [IntPtr]::Zero) "$CaseName Settings control $llpId is absent."
+                Assert-Equal ($llpGroup.Key -eq $llpPage) ([LightLaunchpadAdaptiveProbeNative]::IsWindowVisible($llpControl)) "$CaseName Settings control $llpId is visible on the wrong page."
+            }
+        }
+        $llpExpectedIds = @($llpPageControls[$llpPage]) + @(3030, 3031, 3011, 3012, 3013)
+        $llpSeenFullyVisible = @{}
+        $llpNativeVisibleIds = @{}
+        foreach ($llpScroll in @(@{ Name = 'top'; Command = 6 }, @{ Name = 'bottom'; Command = 7 })) {
+            [void][LightLaunchpadAdaptiveProbeNative]::SendMessage($Window, 0x0115, [UIntPtr]::new([uint64]$llpScroll.Command), [IntPtr]::Zero)
+            [void][LightLaunchpadAdaptiveProbeNative]::RedrawWindow($Window, [IntPtr]::Zero, [IntPtr]::Zero, 0x0181)
+            Start-Sleep -Milliseconds 200
+            $llpClient = [LightLaunchpadAdaptiveProbeNative]::ClientScreenRect($Window)
+            for ($llpId = 3001; $llpId -le 3036; $llpId++) {
+                $llpControl = [LightLaunchpadAdaptiveProbeNative]::GetDlgItem($Window, $llpId)
+                if ($llpControl -eq [IntPtr]::Zero -or -not [LightLaunchpadAdaptiveProbeNative]::IsWindowVisible($llpControl)) { continue }
+                $llpNativeVisibleIds[$llpId] = $true
+                $llpBounds = [LightLaunchpadAdaptiveProbeNative]::SettingsControlRect($llpControl)
+                $llpGeometryEvidence.Add([pscustomobject]@{ Page = $llpPage; Scroll = $llpScroll.Name; AutomationId = $llpId; Bounds = $llpBounds; Client = $llpClient })
+                Assert-True ($llpBounds.Left -ge $llpClient.Left -and $llpBounds.Right -le $llpClient.Right) "$CaseName page $llpPage control $llpId clips horizontally at $($llpScroll.Name): control=$($llpBounds.Left)..$($llpBounds.Right), client=$($llpClient.Left)..$($llpClient.Right)."
+                if ($llpId -in 3010, 3014, 3033, 3034, 3035, 3036, 3031) {
+                    $llpPaddingDip = $(if ($llpId -eq 3031) { 0 } elseif ($llpId -eq 3036) { 24 } else { 32 })
+                    $llpCaptionHeight = [LightLaunchpadAdaptiveProbeNative]::WrappedCaptionHeight($llpControl, [int][Math]::Round($llpPaddingDip * $EffectiveDpi / 96.0, [MidpointRounding]::AwayFromZero))
+                    Assert-True ($llpBounds.Bottom - $llpBounds.Top -ge $llpCaptionHeight) "$CaseName page $llpPage control $llpId clips its wrapped caption: required=$llpCaptionHeight, actual=$($llpBounds.Bottom - $llpBounds.Top)."
+                }
+                if ($llpBounds.Top -ge $llpClient.Top -and $llpBounds.Bottom -le $llpClient.Bottom) { $llpSeenFullyVisible[$llpId] = $true }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($EvidenceRoot)) {
+                Save-LlpWindowEvidence $Window (Join-Path $EvidenceRoot ("$CaseName-settings-{0:d2}-$($llpPageNames[$llpPage])-$($llpScroll.Name).png" -f $llpPage))
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($EvidenceRoot)) {
+            [System.IO.File]::WriteAllText((Join-Path $EvidenceRoot "$CaseName-settings-geometry.json"), ($llpGeometryEvidence | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+        }
+        foreach ($llpId in (@($llpExpectedIds) + @($llpNativeVisibleIds.Keys) | Sort-Object -Unique)) {
+            Assert-True ($llpSeenFullyVisible.ContainsKey($llpId)) "$CaseName page $llpPage control $llpId is never fully visible at either scroll endpoint."
+        }
+    }
+
+    $llpSettingsElement = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
+    $llpCategoryCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '3030')
+    $llpCategory = $llpSettingsElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $llpCategoryCondition)
+    Assert-True ($null -ne $llpCategory) "$CaseName Settings category control was not exposed as AutomationId 3030."
+    Assert-Equal ([System.Windows.Automation.ControlType]::List.Id) $llpCategory.Current.ControlType.Id "$CaseName Settings categories do not expose the native List role."
+    Assert-Equal $true $llpCategory.Current.IsKeyboardFocusable "$CaseName Settings categories are not keyboard accessible."
+    Assert-Equal $true $llpCategory.Current.IsEnabled "$CaseName Settings categories are disabled."
+    $llpSelectionObject = $null
+    Assert-True ($llpCategory.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$llpSelectionObject)) "$CaseName Settings categories lack the Selection pattern."
+    $llpSelection = [System.Windows.Automation.SelectionPattern]$llpSelectionObject
+    Assert-Equal $false $llpSelection.Current.CanSelectMultiple "$CaseName Settings categories unexpectedly allow multiple selected pages."
+    $llpListItemCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    Assert-Equal 5 ($llpCategory.FindAll([System.Windows.Automation.TreeScope]::Children, $llpListItemCondition).Count) "$CaseName Settings categories do not expose all five accessible page items."
+    $llpInteractiveContracts = @{
+        3001 = @{ Role = 'Edit'; Pattern = 'Value' }; 3002 = @{ Role = 'Edit'; Pattern = 'Value' }
+        3003 = @{ Role = 'ComboBox'; Pattern = 'Selection'; SelectedValue = 'Medium' }; 3004 = @{ Role = 'ComboBox'; Pattern = 'Selection'; SelectedValue = 'Spotlight' }
+        3005 = @{ Role = 'ComboBox'; Pattern = 'Selection'; SelectedValue = 'English' }; 3006 = @{ Role = 'Edit'; Pattern = 'Value'; NameWord = 'width' }
+        3007 = @{ Role = 'Edit'; Pattern = 'Value'; NameWord = 'height' }; 3008 = @{ Role = 'Edit'; Pattern = 'Value' }
+        3009 = @{ Role = 'Edit'; Pattern = 'Value' }; 3010 = @{ Role = 'CheckBox'; Pattern = 'Toggle' }
+        3011 = @{ Role = 'Button'; Pattern = 'Invoke' }; 3012 = @{ Role = 'Button'; Pattern = 'Invoke' }
+        3013 = @{ Role = 'Button'; Pattern = 'Invoke' }; 3014 = @{ Role = 'CheckBox'; Pattern = 'Toggle' }
+        3015 = @{ Role = 'Document'; Pattern = 'Text' }
+        3030 = @{ Role = 'List'; Pattern = 'Selection' }; 3032 = @{ Role = 'Button'; Pattern = 'Invoke' }
+        3033 = @{ Role = 'CheckBox'; Pattern = 'Toggle' }; 3034 = @{ Role = 'CheckBox'; Pattern = 'Toggle' }
+        3035 = @{ Role = 'CheckBox'; Pattern = 'Toggle' }; 3036 = @{ Role = 'Button'; Pattern = 'Invoke' }
+    }
+    $llpAccessibilityEvidence = [System.Collections.Generic.List[object]]::new()
+    for ($llpPage = 0; $llpPage -lt 5; $llpPage++) {
+        [LightLaunchpadAdaptiveProbeNative]::SelectSettingsCategory($Window, $llpPage)
+        $llpSelectedItems = $llpSelection.Current.GetSelection()
+        Assert-Equal 1 $llpSelectedItems.Count "$CaseName Settings categories do not expose one selected page."
+        Assert-True ($llpSelectedItems[0].Current.Name.Contains($llpCategoryKeywords[$llpPage])) "$CaseName Settings page $llpPage did not update its accessible selected item."
+        $llpExpectedIds = @($llpPageControls[$llpPage]) + @(3030, 3031, 3011, 3012, 3013)
+        foreach ($llpScroll in @(@{ Name = 'top'; Command = 6 }, @{ Name = 'bottom'; Command = 7 })) {
+            [void][LightLaunchpadAdaptiveProbeNative]::SendMessage($Window, 0x0115, [UIntPtr]::new([uint64]$llpScroll.Command), [IntPtr]::Zero)
+            foreach ($llpId in $llpExpectedIds) {
+                $llpIdCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, [string]$llpId)
+                $llpAccessibleControl = $llpSettingsElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $llpIdCondition)
+                Assert-True ($null -ne $llpAccessibleControl) "$CaseName page $llpPage does not expose active control AutomationId $llpId at $($llpScroll.Name)."
+                Assert-Equal $true $llpAccessibleControl.Current.IsEnabled "$CaseName page $llpPage accessible control $llpId is disabled."
+                if ($llpScroll.Name -eq 'top') {
+                    $llpState = [ordered]@{}
+                    $llpStatePattern = $null
+                    if ($llpAccessibleControl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$llpStatePattern)) {
+                        $llpState.Value = $llpStatePattern.Current.Value
+                        $llpState.IsReadOnly = $llpStatePattern.Current.IsReadOnly
+                    }
+                    $llpStatePattern = $null
+                    if ($llpAccessibleControl.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$llpStatePattern)) {
+                        $llpState.ToggleState = [string]$llpStatePattern.Current.ToggleState
+                    }
+                    $llpStatePattern = $null
+                    if ($llpAccessibleControl.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$llpStatePattern)) {
+                        $llpState.Selection = @($llpStatePattern.Current.GetSelection() | ForEach-Object { $_.Current.Name })
+                    }
+                    $llpStatePattern = $null
+                    if ($llpAccessibleControl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$llpStatePattern)) {
+                        $llpState.Text = $llpStatePattern.DocumentRange.GetText(-1)
+                        $llpTextReadOnly = $llpStatePattern.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+                        $llpState.TextIsReadOnly = $(if ($llpTextReadOnly -is [bool]) { $llpTextReadOnly } else { 'NotSupported' })
+                    }
+                    $llpAccessibilityEvidence.Add([pscustomobject]@{
+                        Page = $llpPage
+                        AutomationId = $llpId
+                        Name = $llpAccessibleControl.Current.Name
+                        Role = $llpAccessibleControl.Current.ControlType.ProgrammaticName.Replace('ControlType.', '')
+                        IsEnabled = $llpAccessibleControl.Current.IsEnabled
+                        IsKeyboardFocusable = $llpAccessibleControl.Current.IsKeyboardFocusable
+                        Patterns = @($llpAccessibleControl.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName.Replace('PatternIdentifiers.Pattern', '').Replace('PatternIdentifiers.', '').Replace('Pattern.', '') })
+                        State = $llpState
+                    })
+                }
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($EvidenceRoot)) {
+        $llpAccessibilityJson = $llpAccessibilityEvidence | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText((Join-Path $EvidenceRoot "$CaseName-settings-accessibility.json"), $llpAccessibilityJson, [System.Text.UTF8Encoding]::new($false))
+    }
+    foreach ($llpControlEvidence in $llpAccessibilityEvidence) {
+        $llpContract = $llpInteractiveContracts[[int]$llpControlEvidence.AutomationId]
+        if ($null -eq $llpContract) { continue }
+        Assert-Equal $llpContract.Role $llpControlEvidence.Role "$CaseName control $($llpControlEvidence.AutomationId) has an incorrect interactive accessibility role."
+        Assert-True ($llpControlEvidence.Patterns -contains $llpContract.Pattern) "$CaseName control $($llpControlEvidence.AutomationId) lacks its $($llpContract.Pattern) action pattern. Actual: $($llpControlEvidence.Patterns -join ', ')."
+        Assert-True ($llpControlEvidence.IsKeyboardFocusable) "$CaseName control $($llpControlEvidence.AutomationId) is not keyboard focusable."
+        Assert-True (-not [string]::IsNullOrWhiteSpace($llpControlEvidence.Name) -and $llpControlEvidence.Name -ne 'x') "$CaseName control $($llpControlEvidence.AutomationId) has no meaningful accessible name: '$($llpControlEvidence.Name)'."
+        if ($llpContract.ContainsKey('NameWord')) {
+            Assert-True ($llpControlEvidence.Name.IndexOf($llpContract.NameWord, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) "$CaseName control $($llpControlEvidence.AutomationId) does not identify the Spotlight $($llpContract.NameWord) dimension: '$($llpControlEvidence.Name)'."
+        }
+        if ($llpContract.Role -eq 'Edit') {
+            Assert-Equal $false $llpControlEvidence.State.IsReadOnly "$CaseName editable control $($llpControlEvidence.AutomationId) reports read-only accessibility state."
+        }
+        if ($llpContract.Role -eq 'Document') {
+            Assert-Equal $true $llpControlEvidence.State.TextIsReadOnly "$CaseName diagnostics document is not exposed as read-only text."
+            Assert-True (-not [string]::IsNullOrWhiteSpace($llpControlEvidence.State.Text)) "$CaseName diagnostics text is not readable through UI Automation."
+        }
+        if ($llpContract.ContainsKey('SelectedValue')) {
+            Assert-Equal 1 $llpControlEvidence.State.Selection.Count "$CaseName combo $($llpControlEvidence.AutomationId) does not expose one selected choice."
+            Assert-Equal $llpContract.SelectedValue $llpControlEvidence.State.Selection[0] "$CaseName combo $($llpControlEvidence.AutomationId) exposes an incorrect selected choice."
+        }
+        if ($llpContract.Role -eq 'CheckBox') {
+            $llpNativeCheck = [LightLaunchpadAdaptiveProbeNative]::SendMessage([LightLaunchpadAdaptiveProbeNative]::GetDlgItem($Window, [int]$llpControlEvidence.AutomationId), 0x00F0, [UIntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            Assert-True ($llpNativeCheck -ge 0 -and $llpNativeCheck -le 2) "$CaseName checkbox returned an invalid native check state."
+            Assert-Equal (@('Off', 'On', 'Indeterminate')[$llpNativeCheck]) $llpControlEvidence.State.ToggleState "$CaseName checkbox $($llpControlEvidence.AutomationId) accessibility state differs from the native control."
+        }
+    }
+    Write-Output "PASS AdaptiveSettings_$CaseName categories=5 UIA=5/5 bounds=5/5 scrollEndpoints=10"
+}
+
+function Test-LlpSettingsKeyboardVisibility {
+    param([IntPtr]$Window, [string]$CaseName, [string]$EvidenceRoot)
+    $llpTabPages = @{
+        0 = @(3004, 3005, 3010); 1 = @(3002, 3014, 3033, 3034, 3036)
+        2 = @(3006, 3007, 3035); 3 = @(3001, 3032, 3003, 3008, 3009); 4 = @(3015)
+    }
+    $llpKeyboardEvidence = [System.Collections.Generic.List[object]]::new()
+    for ($llpPage = 0; $llpPage -lt 5; $llpPage++) {
+        [LightLaunchpadAdaptiveProbeNative]::SelectSettingsCategory($Window, $llpPage)
+        [void][LightLaunchpadAdaptiveProbeNative]::SendMessage($Window, 0x0115, [UIntPtr]::new([uint64]6), [IntPtr]::Zero)
+        [LightLaunchpadAdaptiveProbeNative]::FocusSettingsCategory($Window)
+        $llpExpectedTabIds = @(3030, 3011, 3012, 3013) + $llpTabPages[$llpPage]
+        $llpVisitedTabIds = @{}
+        for ($llpStep = 0; $llpStep -lt $llpExpectedTabIds.Count * 2; $llpStep++) {
+            $llpFocusedControl = [LightLaunchpadAdaptiveProbeNative]::FocusedControl($Window)
+            $llpFocusedId = [LightLaunchpadAdaptiveProbeNative]::GetDlgCtrlID($llpFocusedControl)
+            $llpEntrySnapshot = Get-LlpSettingsKeyboardSnapshot $Window $llpPage $llpStep $llpFocusedId 'entry'
+            $llpKeyboardEvidence.Add($llpEntrySnapshot)
+            try {
+                Assert-True ($llpExpectedTabIds -contains $llpFocusedId) "$CaseName page $llpPage Tab reached hidden/unexpected control $llpFocusedId."
+                Wait-LlpCondition {
+                    $script:llpFocusedBounds = [LightLaunchpadAdaptiveProbeNative]::SettingsControlRect($llpFocusedControl)
+                    $script:llpFocusedClient = [LightLaunchpadAdaptiveProbeNative]::ClientScreenRect($Window)
+                    return $script:llpFocusedBounds.Left -ge $script:llpFocusedClient.Left -and $script:llpFocusedBounds.Right -le $script:llpFocusedClient.Right -and $script:llpFocusedBounds.Top -ge $script:llpFocusedClient.Top -and $script:llpFocusedBounds.Bottom -le $script:llpFocusedClient.Bottom
+                } 2000 "$CaseName page $llpPage keyboard-focused control $llpFocusedId is not fully visible."
+                $llpVisitedTabIds[$llpFocusedId] = $true
+                $llpKeyboardEvidence.Add((Get-LlpSettingsKeyboardSnapshot $Window $llpPage $llpStep $llpFocusedId 'visible'))
+                if (-not [string]::IsNullOrWhiteSpace($EvidenceRoot)) {
+                    [System.IO.File]::WriteAllText((Join-Path $EvidenceRoot "$CaseName-settings-keyboard.json"), ($llpKeyboardEvidence | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+                }
+                [LightLaunchpadAdaptiveProbeNative]::Tab($llpFocusedControl)
+                Wait-LlpCondition { [LightLaunchpadAdaptiveProbeNative]::FocusedControl($Window) -ne $llpFocusedControl } 2000 "$CaseName page $llpPage Tab remained on control $llpFocusedId."
+            }
+            catch {
+                $llpFailureSnapshot = Get-LlpSettingsKeyboardSnapshot $Window $llpPage $llpStep $llpFocusedId 'failure'
+                $llpKeyboardEvidence.Add($llpFailureSnapshot)
+                Write-Output ("FAIL AdaptiveSettingsKeyboard_$CaseName " + ($llpFailureSnapshot | ConvertTo-Json -Depth 6 -Compress))
+                if (-not [string]::IsNullOrWhiteSpace($EvidenceRoot)) {
+                    [System.IO.File]::WriteAllText((Join-Path $EvidenceRoot "$CaseName-settings-keyboard.json"), ($llpKeyboardEvidence | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+                    Save-LlpWindowEvidence $Window (Join-Path $EvidenceRoot ("$CaseName-settings-keyboard-failure-page{0:d2}-step{1:d2}-focus$($llpFailureSnapshot.LiveFocusId).png" -f $llpPage, $llpStep))
+                }
+                throw
+            }
+        }
+        Assert-Equal $llpExpectedTabIds.Count $llpVisitedTabIds.Count "$CaseName page $llpPage Tab did not visit every interactive control."
+    }
+    Write-Output "PASS AdaptiveSettingsKeyboard_$CaseName categories=5 fullyVisibleFocusChecks=$(@($llpKeyboardEvidence | Where-Object { $_.Phase -eq 'visible' }).Count)"
+}
+
+function Get-LlpSettingsKeyboardSnapshot {
+    param([IntPtr]$Window, [int]$Page, [int]$Step, [int]$ExpectedFocusId, [string]$Phase)
+    $llpLiveFocus = [LightLaunchpadAdaptiveProbeNative]::FocusedControl($Window)
+    return [pscustomobject]@{
+        Page = $Page; Step = $Step; Phase = $Phase; AutomationId = $ExpectedFocusId
+        LiveFocusId = [LightLaunchpadAdaptiveProbeNative]::GetDlgCtrlID($llpLiveFocus)
+        Bounds = $(if ($llpLiveFocus -ne [IntPtr]::Zero) { [LightLaunchpadAdaptiveProbeNative]::SettingsControlRect($llpLiveFocus) } else { $null })
+        Client = [LightLaunchpadAdaptiveProbeNative]::ClientScreenRect($Window)
+        DoneBounds = [LightLaunchpadAdaptiveProbeNative]::SettingsControlRect([LightLaunchpadAdaptiveProbeNative]::GetDlgItem($Window, 3011))
+        ScrollInfo = [LightLaunchpadAdaptiveProbeNative]::SettingsScrollInfo($Window)
+    }
 }
 
 function Invoke-LlpAdaptiveCase {
@@ -115,7 +345,7 @@ function Invoke-LlpAdaptiveCase {
         $env:LOCALAPPDATA = $llpLocalAppData
         $env:USERPROFILE = $llpUserProfile
         $env:LLP_FLOW_MARKER = $llpMarker
-        $llpProcess = Start-Process -FilePath (Join-Path $llpOutputDirectory 'LightLaunchpad.NativeUi.exe') -ArgumentList ([string[]]$llpArguments) -PassThru
+        $llpProcess = Start-Process -FilePath (Join-Path $llpOutputDirectory 'LightLaunchpad.NativeUi.exe') -ArgumentList ([string[]]$llpArguments) -PassThru -WindowStyle Hidden
         $llpProcesses.Add($llpProcess)
     }
     finally {
@@ -244,15 +474,9 @@ function Invoke-LlpAdaptiveCase {
     $llpSettingsWindow = [IntPtr]::Zero
     Wait-LlpCondition { $script:llpSettingsWindow = [LightLaunchpadAdaptiveProbeNative]::FindOtherVisibleWindowForProcess([uint32]$llpProcess.Id, $llpWindow); return $script:llpSettingsWindow -ne [IntPtr]::Zero } 5000 "$Name Settings window did not open."
     $llpSettingsWindow = $script:llpSettingsWindow
-    $llpSettingsElement = [System.Windows.Automation.AutomationElement]::FromHandle($llpSettingsWindow)
-    $llpSettingsChildren = $llpSettingsElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    Assert-True ($llpSettingsChildren.Count -ge 15) "$Name Settings controls were not exposed to UI Automation."
-    if (-not [string]::IsNullOrWhiteSpace($EvidenceDirectory)) {
-        Start-Sleep -Milliseconds 200
-        Save-LlpWindowEvidence $llpSettingsWindow (Join-Path $llpEvidenceRoot "$Name-settings-top.png")
-        [void][LightLaunchpadAdaptiveProbeNative]::SendMessage($llpSettingsWindow, 0x0115, [UIntPtr]::new([uint64]7), [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 200
-        Save-LlpWindowEvidence $llpSettingsWindow (Join-Path $llpEvidenceRoot "$Name-settings-bottom.png")
+    Test-LlpSettingsPages -Window $llpSettingsWindow -CaseName $Name -EffectiveDpi ([int]$llpReady.effectiveDpi) -EvidenceRoot $(if ([string]::IsNullOrWhiteSpace($EvidenceDirectory)) { '' } else { $llpEvidenceRoot })
+    if ($Dpi -eq 192 -and $TextScale -eq 200) {
+        Test-LlpSettingsKeyboardVisibility -Window $llpSettingsWindow -CaseName $Name -EvidenceRoot $(if ([string]::IsNullOrWhiteSpace($EvidenceDirectory)) { '' } else { $llpEvidenceRoot })
     }
     [void][LightLaunchpadAdaptiveProbeNative]::SendMessage($llpSettingsWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
     [void][LightLaunchpadAdaptiveProbeNative]::SendMessage($llpWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
@@ -264,15 +488,24 @@ function Invoke-LlpAdaptiveCase {
 try {
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
+    Add-Type -AssemblyName UIAutomationClientSideProviders
+    # Establish the desktop connection before registering the standard Win32 proxies.
+    # Otherwise provider bootstrap can inspect PowerShell-generated stack frames.
+    [void][System.Windows.Automation.AutomationElement]::RootElement.Current.ControlType.Id
+    [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders(
+        [UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)
     Add-Type -AssemblyName System.Drawing
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class LightLaunchpadAdaptiveProbeNative {
     public const uint MonitorDefaultToNull = 0;
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public uint cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+    [StructLayout(LayoutKind.Sequential)] public struct SCROLLINFO { public uint cbSize, fMask; public int nMin, nMax; public uint nPage; public int nPos, nTrackPos; }
+    [StructLayout(LayoutKind.Sequential)] private struct GUITHREADINFO { public int cbSize; public uint flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public RECT rcCaret; }
     [StructLayout(LayoutKind.Sequential)] private struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
     private delegate bool EnumWindowsCallback(IntPtr hwnd, IntPtr state);
     private delegate void WinEventDelegate(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId, uint threadId, uint time);
@@ -288,6 +521,21 @@ public static class LightLaunchpadAdaptiveProbeNative {
     [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG message);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr parent, int controlId);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+    [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool GetScrollInfo(IntPtr hwnd, int bar, ref SCROLLINFO info);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder className, int capacity);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int capacity);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int DrawText(IntPtr dc, string text, int count, ref RECT rect, uint flags);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr hwnd, IntPtr updateRect, IntPtr updateRegion, uint flags);
@@ -300,7 +548,78 @@ public static class LightLaunchpadAdaptiveProbeNative {
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT point, uint flags);
     [DllImport("user32.dll", ExactSpelling = true)] public static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam);
+    public static void SelectSettingsCategory(IntPtr parent, int index) {
+        IntPtr category = GetDlgItem(parent, 3030);
+        if (category == IntPtr.Zero) throw new InvalidOperationException("Settings category control is absent.");
+        SendMessage(category, 0x0186, new UIntPtr((uint)index), IntPtr.Zero);
+        SendMessage(parent, 0x0111, new UIntPtr(3030u | (1u << 16)), category);
+    }
+    public static IntPtr FocusedControl(IntPtr parent) {
+        GUITHREADINFO info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(GetWindowThreadProcessId(parent, IntPtr.Zero), ref info)) throw new InvalidOperationException("Cannot read settings keyboard focus.");
+        return info.hwndFocus;
+    }
+    public static void FocusSettingsCategory(IntPtr parent) {
+        uint current = GetCurrentThreadId(), target = GetWindowThreadProcessId(parent, IntPtr.Zero);
+        bool attached = target != current && AttachThreadInput(current, target, true);
+        try { SetFocus(GetDlgItem(parent, 3030)); }
+        finally { if (attached) AttachThreadInput(current, target, false); }
+        if (FocusedControl(parent) != GetDlgItem(parent, 3030)) throw new InvalidOperationException("Cannot focus settings categories for keyboard traversal.");
+    }
+    public static void Tab(IntPtr control) {
+        if (!PostMessage(control, 0x0100, new UIntPtr(9), new IntPtr(1)) || !PostMessage(control, 0x0101, new UIntPtr(9), new IntPtr(unchecked((int)0xC0000001)))) throw new InvalidOperationException("Cannot queue native settings Tab input.");
+    }
+    public static RECT ClientScreenRect(IntPtr hwnd) {
+        RECT rect;
+        POINT origin = new POINT();
+        if (!GetClientRect(hwnd, out rect) || !ClientToScreen(hwnd, ref origin)) throw new InvalidOperationException("Cannot read settings client bounds.");
+        rect.Left += origin.X; rect.Right += origin.X; rect.Top += origin.Y; rect.Bottom += origin.Y;
+        return rect;
+    }
+    public static SCROLLINFO SettingsScrollInfo(IntPtr hwnd) {
+        SCROLLINFO info = new SCROLLINFO();
+        info.cbSize = (uint)Marshal.SizeOf(typeof(SCROLLINFO)); info.fMask = 0x17;
+        if (!GetScrollInfo(hwnd, 1, ref info)) throw new InvalidOperationException("Cannot read settings vertical scroll state.");
+        return info;
+    }
+    public static RECT SettingsControlRect(IntPtr hwnd) {
+        RECT rect;
+        if (!GetWindowRect(hwnd, out rect)) throw new InvalidOperationException("Cannot read settings control bounds.");
+        StringBuilder className = new StringBuilder(256);
+        GetClassName(hwnd, className, className.Capacity);
+        if (String.Equals(className.ToString(), "ComboBox", StringComparison.OrdinalIgnoreCase)) {
+            // The HWND height includes the dropdown list, not just the closed field.
+            int fieldHeight = SendMessage(hwnd, 0x0154, new UIntPtr(UInt64.MaxValue), IntPtr.Zero).ToInt32();
+            if (fieldHeight < 0) throw new InvalidOperationException("Cannot read closed combo field height.");
+            rect.Bottom = rect.Top + fieldHeight + 8;
+        }
+        return rect;
+    }
+    public static int WrappedCaptionHeight(IntPtr hwnd, int horizontalPadding) {
+        RECT client;
+        if (!GetClientRect(hwnd, out client)) throw new InvalidOperationException("Cannot read caption client bounds.");
+        StringBuilder text = new StringBuilder(GetWindowTextLength(hwnd) + 1);
+        GetWindowText(hwnd, text, text.Capacity);
+        IntPtr dc = GetDC(hwnd);
+        if (dc == IntPtr.Zero) throw new InvalidOperationException("Cannot obtain caption measurement context.");
+        IntPtr font = SendMessage(hwnd, 0x0031, UIntPtr.Zero, IntPtr.Zero);
+        IntPtr previous = IntPtr.Zero;
+        try {
+            if (font == IntPtr.Zero) throw new InvalidOperationException("Caption has no assigned UI font.");
+            previous = SelectObject(dc, font);
+            RECT measured = new RECT();
+            measured.Right = Math.Max(1, client.Right - client.Left - horizontalPadding);
+            DrawText(dc, text.ToString(), text.Length, ref measured, 0x00000C10); // CALCRECT | WORDBREAK | NOPREFIX
+            return measured.Bottom;
+        }
+        finally {
+            if (previous != IntPtr.Zero) SelectObject(dc, previous);
+            ReleaseDC(hwnd, dc);
+        }
+    }
     public static bool SetForegroundWindowForTest(IntPtr hwnd) {
         uint currentThread = GetCurrentThreadId();
         uint targetThread = GetWindowThreadProcessId(hwnd, IntPtr.Zero);
@@ -350,6 +669,7 @@ public static class LightLaunchpadAdaptiveProbeNative {
     }
 }
 '@
+    Assert-True ([LightLaunchpadAdaptiveProbeNative]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -ne [IntPtr]::Zero) 'Could not align adaptive test measurements and captures with per-monitor physical pixels.'
 
     New-Item -ItemType Directory -Force -Path $llpOutputDirectory | Out-Null
     $llpGpp = (where.exe g++ | Select-Object -First 1)
@@ -362,21 +682,40 @@ public static class LightLaunchpadAdaptiveProbeNative {
     finally { Pop-Location }
     & (Join-Path $llpRepoRoot 'tools\build-native-ui.ps1') -OutputDirectory $llpOutputDirectory -ProductVersion '1.11.0' -BuildCommit 'adaptivewindowtest' -BuildChannel Development | Out-Null
 
-    Invoke-LlpAdaptiveCase -Name 'actual-monitor' -Dpi 0 -TextScale 0 -HighContrast 0 -Transparency 0 -Animations 0 -UseOverrides $false
-    Invoke-LlpAdaptiveCase -Name 'dpi-100-text-100' -Dpi 96 -TextScale 100 -HighContrast 0 -Transparency 1 -Animations 1 -UseOverrides $true
-    Invoke-LlpAdaptiveCase -Name 'dpi-150-text-150-solid-reduced-motion' -Dpi 144 -TextScale 150 -HighContrast 0 -Transparency 0 -Animations 0 -UseOverrides $true
-    Invoke-LlpAdaptiveCase -Name 'dpi-200-text-200-high-contrast' -Dpi 192 -TextScale 200 -HighContrast 1 -Transparency 0 -Animations 0 -UseOverrides $true
-    Write-Output '4/4 adaptive real-window cases passed'
+    $llpAdaptiveCases = @(
+        @{ Name = 'actual-monitor'; Dpi = 0; TextScale = 0; HighContrast = 0; Transparency = 0; Animations = 0; UseOverrides = $false }
+        @{ Name = 'dpi-100-text-100'; Dpi = 96; TextScale = 100; HighContrast = 0; Transparency = 1; Animations = 1; UseOverrides = $true }
+        @{ Name = 'dpi-150-text-150-solid-reduced-motion'; Dpi = 144; TextScale = 150; HighContrast = 0; Transparency = 0; Animations = 0; UseOverrides = $true }
+        @{ Name = 'dpi-200-text-200-high-contrast'; Dpi = 192; TextScale = 200; HighContrast = 1; Transparency = 0; Animations = 0; UseOverrides = $true }
+    )
+    $llpSelectedCases = @($llpAdaptiveCases | Where-Object { $CaseName -contains $_.Name })
+    foreach ($llpAdaptiveCase in $llpSelectedCases) { Invoke-LlpAdaptiveCase @llpAdaptiveCase }
+    Write-Output "$($llpSelectedCases.Count)/$($llpSelectedCases.Count) adaptive real-window cases passed"
 }
 finally {
     foreach ($llpProcess in $llpProcesses) {
         if ($llpProcess -and -not $llpProcess.HasExited) { Stop-Process -Id $llpProcess.Id -Force; $llpProcess.WaitForExit() }
     }
-    $llpResolvedTemp = [System.IO.Path]::GetFullPath($llpTempRoot)
-    $llpExpectedTempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
-    if ($llpResolvedTemp.StartsWith($llpExpectedTempRoot, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $llpResolvedTemp)) {
+    if (Test-Path -LiteralPath $llpTempRoot) {
+        $llpResolvedTemp = (Get-Item -LiteralPath $llpTempRoot -Force).FullName
+        $llpExpectedTempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\')
+        Assert-Equal $llpExpectedTempRoot ([System.IO.Path]::GetDirectoryName($llpResolvedTemp)) 'Refusing cleanup outside the isolated temporary test parent.'
+        Assert-True ([System.IO.Path]::GetFileName($llpResolvedTemp) -match '^lightlaunchpad-adaptive-window-[0-9a-f]{32}$') 'Refusing cleanup of an unexpected temporary root.'
+        $llpCleanupItems = [System.Collections.Generic.List[System.IO.FileSystemInfo]]::new()
+        $llpPendingDirectories = [System.Collections.Generic.Stack[string]]::new()
         $llpTempItem = Get-Item -LiteralPath $llpResolvedTemp -Force
-        if (($llpTempItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing to clean reparse-point test output $llpResolvedTemp." }
+        Assert-True ($llpTempItem.PSIsContainer -and ($llpTempItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) 'Refusing cleanup of an unexpected or linked temporary root.'
+        $llpCleanupItems.Add($llpTempItem)
+        $llpPendingDirectories.Push($llpResolvedTemp)
+        while ($llpPendingDirectories.Count -gt 0) {
+            foreach ($llpItem in @(Get-ChildItem -LiteralPath $llpPendingDirectories.Pop() -Force)) {
+                Assert-True ($llpItem.FullName.StartsWith("$llpResolvedTemp\", [System.StringComparison]::OrdinalIgnoreCase)) 'Refusing cleanup of a path outside the isolated test root.'
+                Assert-True (($llpItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) "Refusing cleanup of reparse point $($llpItem.FullName)."
+                $llpCleanupItems.Add($llpItem)
+                if ($llpItem.PSIsContainer) { $llpPendingDirectories.Push($llpItem.FullName) }
+            }
+        }
         Remove-Item -LiteralPath $llpResolvedTemp -Recurse -Force
+        Write-Output "Removed isolated adaptive test output ($($llpCleanupItems.Count) entries); screenshot evidence was retained."
     }
 }

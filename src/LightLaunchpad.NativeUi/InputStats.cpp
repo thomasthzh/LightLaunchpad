@@ -3,6 +3,7 @@
 #include "Persistence.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -15,6 +16,8 @@ namespace llp::stats
 namespace
 {
 using Json = nlohmann::json;
+
+std::atomic<int> g_transientSuppressDepth{ 0 };
 
 constexpr std::size_t kMaxRetainedDays = 30;
 constexpr USHORT kHidUsagePageGeneric = 0x01;
@@ -163,9 +166,27 @@ void InputStatsStore::RecordKeyBurst(DailyStats& day)
     }
 }
 
+void SetTransientSuppress(bool suppress) noexcept
+{
+    if (suppress)
+    {
+        g_transientSuppressDepth.fetch_add(1, std::memory_order_acq_rel);
+    }
+    else
+    {
+        int prev = g_transientSuppressDepth.fetch_sub(1, std::memory_order_acq_rel);
+        if (prev <= 0) g_transientSuppressDepth.store(0, std::memory_order_release);
+    }
+}
+
+bool IsTransientSuppressed() noexcept
+{
+    return g_transientSuppressDepth.load(std::memory_order_acquire) > 0;
+}
+
 void InputStatsStore::RecordKeyDown(std::uint8_t vkey, const std::string& dateOverride, int hourOverride)
 {
-    if (!enabled_ || vkey == 0) return;
+    if (!enabled_ || vkey == 0 || IsTransientSuppressed()) return;
     const std::string date = dateOverride.empty() ? CurrentLocalDate() : dateOverride;
     const int hour = (hourOverride >= 0 && hourOverride < 24) ? hourOverride : CurrentLocalHour();
     DailyStats& day = EnsureDay(date);
@@ -303,7 +324,7 @@ void InputStatsStore::OnForegroundWindowChanged(HWND fgHwnd)
 
 void InputStatsStore::ProcessRawInput(HRAWINPUT rawInputHandle)
 {
-    if (!enabled_ || !rawInputHandle) return;
+    if (!enabled_ || !rawInputHandle || IsTransientSuppressed()) return;
     UINT size = 0;
     if (GetRawInputData(rawInputHandle, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) != 0 || size == 0 || size > 4096)
     {

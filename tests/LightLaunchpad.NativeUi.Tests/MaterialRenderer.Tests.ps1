@@ -19,6 +19,7 @@ try {
         & $llpGpp `
             'tests\LightLaunchpad.NativeUi.Tests\MaterialRenderer.Tests.cpp' `
             'src\LightLaunchpad.NativeUi\MaterialRenderer.cpp' `
+            'src\LightLaunchpad.NativeUi\GlassOptics.cpp' `
             'src\LightLaunchpad.NativeUi\AdaptiveEnvironment.cpp' `
             -I 'src\LightLaunchpad.NativeUi' `
             -DLLP_MATERIAL_TESTING=1 `

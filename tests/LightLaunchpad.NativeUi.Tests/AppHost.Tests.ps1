@@ -344,10 +344,13 @@ try {
     foreach ($llpNativeFile in @('LightLaunchpad.NativeUi.cpp', 'LightLaunchpad.NativeUi.rc', 'LightLaunchpad.NativeUi.manifest', 'LightLaunchpad.Version.h')) {
         Copy-Item -LiteralPath (Join-Path $llpRepoRoot "src\LightLaunchpad.NativeUi\$llpNativeFile") -Destination (Join-Path $llpCleanSourceRoot "src\LightLaunchpad.NativeUi\$llpNativeFile")
     }
-    foreach ($llpPersistenceFile in @('AdaptiveEnvironment.cpp', 'AdaptiveEnvironment.h', 'Catalog.cpp', 'Catalog.h', 'InteractionState.cpp', 'InteractionState.h', 'MaterialRenderer.cpp', 'MaterialRenderer.h', 'OrganizationState.cpp', 'OrganizationState.h', 'Persistence.cpp', 'Persistence.h', 'SceneGeometry.cpp', 'SceneGeometry.h', 'SearchAccessibility.cpp', 'SearchAccessibility.h', 'SearchIndex.cpp', 'SearchIndex.h', 'ShellBroker.cpp', 'ShellBroker.h', 'TextInput.cpp', 'TextInput.h')) {
+    foreach ($llpPersistenceFile in @('AdaptiveEnvironment.cpp', 'AdaptiveEnvironment.h', 'BackdropBlur.cpp', 'BackdropBlur.h', 'Catalog.cpp', 'Catalog.h', 'HistoryPersistence.cpp', 'HistoryPersistence.h', 'InteractionState.cpp', 'InteractionState.h', 'MaterialRenderer.cpp', 'MaterialRenderer.h', 'MotionTimeline.cpp', 'MotionTimeline.h', 'OrganizationState.cpp', 'OrganizationState.h', 'Persistence.cpp', 'Persistence.h', 'SceneGeometry.cpp', 'SceneGeometry.h', 'SearchAccessibility.cpp', 'SearchAccessibility.h', 'SearchIndex.cpp', 'SearchIndex.h', 'ShellBroker.cpp', 'ShellBroker.h', 'TextInput.cpp', 'TextInput.h')) {
         Copy-Item -LiteralPath (Join-Path $llpRepoRoot "src\LightLaunchpad.NativeUi\$llpPersistenceFile") -Destination (Join-Path $llpCleanSourceRoot "src\LightLaunchpad.NativeUi\$llpPersistenceFile")
     }
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\third_party\nlohmann\json.hpp') -Destination (Join-Path $llpCleanSourceRoot 'src\third_party\nlohmann\json.hpp')
+    foreach ($llpOpticalFile in @('GlassOptics.cpp', 'GlassOptics.h', 'GlassOptics.hlsl', 'GlassOpticsShader.h', 'BackdropCaptureRegion.h', 'PhysicalCaptureRegion.h', 'BlurPlan.h', 'SpotlightAlpha.cpp', 'SpotlightAlpha.h')) {
+        Copy-Item -LiteralPath (Join-Path $llpRepoRoot "src\LightLaunchpad.NativeUi\$llpOpticalFile") -Destination (Join-Path $llpCleanSourceRoot "src\LightLaunchpad.NativeUi\$llpOpticalFile")
+    }
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\third_party\nlohmann\LICENSE.MIT') -Destination (Join-Path $llpCleanSourceRoot 'src\third_party\nlohmann\LICENSE.MIT')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\third_party\pinyin-data\PinyinData.generated.h') -Destination (Join-Path $llpCleanSourceRoot 'src\third_party\pinyin-data\PinyinData.generated.h')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\third_party\pinyin-data\LICENSE.MIT') -Destination (Join-Path $llpCleanSourceRoot 'src\third_party\pinyin-data\LICENSE.MIT')

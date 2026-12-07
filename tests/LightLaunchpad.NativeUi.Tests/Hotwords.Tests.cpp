@@ -122,6 +122,27 @@ int main()
         const auto mClick = s2.MatchQuery(L"click 50", true);
         Check(!mClick.empty() && mClick[0].entry.target == L"auto_clicker" && mClick[0].argument == L"50", "auto clicker with arg");
 
+        const auto mTimer = s2.MatchQuery(L"timer 25 喝水", true);
+        Check(!mTimer.empty() && mTimer[0].entry.target == L"focus_timer" && mTimer[0].argument == L"25 喝水", "focus timer with arg");
+
+        const auto mMute = s2.MatchQuery(L">mute", true);
+        Check(!mMute.empty() && mMute[0].entry.target == L"media_mute", "media mute hotword");
+
+        const auto pwd = llp::hotwords::EvaluateInlineCalculator(L"=pwd 24");
+        Check(pwd.valid && pwd.copyValue.size() == 24, "secure password 24 chars");
+
+        const auto up = llp::hotwords::EvaluateInlineCalculator(L"=upper hello world");
+        Check(up.valid && up.copyValue == L"HELLO WORLD", "uppercase transform");
+
+        const auto lo = llp::hotwords::EvaluateInlineCalculator(L"=lower HeLLo");
+        Check(lo.valid && lo.copyValue == L"hello", "lowercase transform");
+
+        const auto ln = llp::hotwords::EvaluateInlineCalculator(L"=len abcdef");
+        Check(ln.valid && ln.copyValue == L"6", "string length counter");
+
+        const auto procs = llp::hotwords::EnumerateKillableProcesses(L"");
+        Check(!procs.empty(), "enumerate killable processes");
+
         std::wstring capturedTarget, capturedArg, status;
         llp::hotwords::SetQuickToolExecutor([&](const std::wstring& t, const std::wstring& a, HWND, HWND, std::wstring& out) {
             capturedTarget = t;

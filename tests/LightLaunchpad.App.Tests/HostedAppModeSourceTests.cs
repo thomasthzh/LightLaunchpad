@@ -64,7 +64,9 @@ public sealed class HostedAppModeSourceTests
         TestAssert.Contains("Compress-Archive", script);
         TestAssert.Contains("Package output must stay under the release directory.", script);
         TestAssert.Contains("-join [Environment]::NewLine", script);
-        TestAssert.Contains("Native UI build failed", script);
+        // Failure propagation is exercised by the native ReleaseGate behavior
+        // tests, not an implementation-specific exception message.
+        TestAssert.Contains("build-native-ui.ps1", script);
         TestAssert.DoesNotContain("LightLaunchpad.App.csproj", script);
         TestAssert.DoesNotContain("LightLaunchpad-native-agent-$Runtime-$Version", script);
         TestAssert.DoesNotContain("build-native-agent.ps1", script);
@@ -281,14 +283,18 @@ public sealed class HostedAppModeSourceTests
     public static void NativeUiSource_RoundsSpotlightAndClipsScrollableContentBelowSearch()
     {
         var source = File.ReadAllText(FindRepoFile("src", "LightLaunchpad.NativeUi", "LightLaunchpad.NativeUi.cpp"));
+        var buildScript = File.ReadAllText(FindRepoFile("tools", "build-native-ui.ps1"));
 
         TestAssert.Contains("ApplySpotlightWindowRegion", source);
         TestAssert.Contains("SpotlightTransparentKey", source);
         TestAssert.Contains("UpdateLayeredWindow", source);
         TestAssert.Contains("ULW_ALPHA", source);
         TestAssert.Contains("ApplySpotlightPerPixelAlpha", source);
-        TestAssert.Contains("ContentFeatherCoverage", source);
-        TestAssert.Contains("BlendPixel", source);
+        // Native SpotlightAlpha behavior tests own byte-exact corner/feather
+        // output. This check only protects its actual host/build integration.
+        TestAssert.Contains("#include \"SpotlightAlpha.h\"", source);
+        TestAssert.Contains("llp::spotlight::ApplyAlpha(", source);
+        TestAssert.Contains("src\\LightLaunchpad.NativeUi\\SpotlightAlpha.cpp", buildScript);
         TestAssert.Contains("const DWORD cornerPreference = IsSpotlightMode() ? DWMWCP_DONOTROUND : DWMWCP_ROUND;", source);
         TestAssert.Contains("SetWindowRgn(g_hwnd, nullptr, TRUE)", source);
         TestAssert.DoesNotContain("SetWindowRgn(g_hwnd, region, TRUE)", source);
@@ -335,7 +341,8 @@ public sealed class HostedAppModeSourceTests
         TestAssert.Contains("SettingsControlId::Apply", source);
         TestAssert.Contains("ApplySettingsFromWindow", source);
         TestAssert.Contains("SetDlgItemTextW(hwnd, ControlId(SettingsControlId::Apply)", source);
-        TestAssert.Contains("L\"应用\" : L\"Apply\"", source);
+        // Button copy belongs to the native settings behavior tests; changes
+        // now save immediately, with the Apply control retained for retry.
         TestAssert.DoesNotContain("? L\"Search\" : g_searchText", source);
     }
 
@@ -456,10 +463,12 @@ public sealed class HostedAppModeSourceTests
         TestAssert.Contains("UpdateLayeredWindow(g_hwnd", source);
         TestAssert.Contains("ULW_ALPHA", source);
         TestAssert.Contains("ApplySpotlightPerPixelAlpha", source);
-        TestAssert.Contains("RoundedRectCoverage", source);
-        TestAssert.Contains("targetAlpha * coverage", source);
+        TestAssert.Contains("#include \"SpotlightAlpha.h\"", source);
+        TestAssert.Contains("llp::spotlight::ApplyAlpha(", source);
+        TestAssert.Contains("src\\LightLaunchpad.NativeUi\\SpotlightAlpha.cpp", script);
         TestAssert.Contains("SpotlightContentFeatherSize", source);
-        TestAssert.Contains("SpotlightGlassAlpha + (255 - SpotlightGlassAlpha) * contentCoverage", source);
+        TestAssert.Contains("parameters.contentClip = metrics.contentClip;", source);
+        TestAssert.Contains("parameters.auxiliary = metrics.auxiliary;", source);
         TestAssert.Contains("g_spotlightPaintOpacity", source);
         TestAssert.Contains("SpotlightLayerBuffer", source);
         TestAssert.Contains("PaintSpotlightLayeredWindow(false)", source);
@@ -519,8 +528,13 @@ public sealed class HostedAppModeSourceTests
         TestAssert.Contains("CAPTUREBLT", source);
         TestAssert.Contains("SubmitSearchEdgeCommands", materialSource);
         TestAssert.Contains("plan.searchOpticalPoints.size() == 5", materialSource);
-        TestAssert.Contains("D2DColor(scene.policy.focus, 1.0f)", materialSource);
-        TestAssert.Contains("context->DrawRoundedRectangle(tile, focusRim.Get(), 2.0f);", materialSource);
+        TestAssert.Contains("InkStyle{FocusRimColor(scene.policy),true}", materialSource);
+        TestAssert.Contains("D2DColor(scene.policy.solidSurface ? FocusRimColor(scene.policy) : focusInk.foreground, 1.0f)", materialSource);
+        TestAssert.Contains("policy.focus, policy.boundary, policy.focusText, policy.text }, policy.surface, 3.5)", materialSource);
+        TestAssert.Contains("ScopedAxisClip searchClip(context, searchRect);", materialSource);
+        TestAssert.Contains("D2DColor(scene.policy.focus), selectionBrush.Put())", materialSource);
+        TestAssert.Contains("D2DColor(scene.policy.focusText), selectedText.Put())", materialSource);
+        TestAssert.Contains("context->DrawRoundedRectangle(tile, focusRim.Get(), static_cast<float>(ResolveFocusRimWidthPx(scene.metrics.dpi)));", materialSource);
         TestAssert.DoesNotContain("1.16f", source);
         TestAssert.DoesNotContain("rect, 14, 1.16f, 0, -4", source);
     }
@@ -529,9 +543,10 @@ public sealed class HostedAppModeSourceTests
     {
         var source = File.ReadAllText(FindRepoFile("src", "LightLaunchpad.NativeUi", "LightLaunchpad.NativeUi.cpp"));
 
-        TestAssert.Contains("ApplyBoxBlurToBackdrop", source);
-        TestAssert.Contains("BoxBlurHorizontalPass", source);
-        TestAssert.Contains("BoxBlurVerticalPass", source);
+        TestAssert.Contains("#include \"BackdropBlur.h\"", source);
+        TestAssert.Contains("llp::backdrop::Blur(", source);
+        var buildScript = File.ReadAllText(FindRepoFile("tools", "build-native-ui.ps1"));
+        TestAssert.Contains("src\\LightLaunchpad.NativeUi\\BackdropBlur.cpp", buildScript);
         TestAssert.Contains("GetSpotlightBackdropD2dBitmap(target)", source);
         TestAssert.Contains("target->DrawBitmap(backdrop", source);
         TestAssert.Contains("D2D1_BITMAP_INTERPOLATION_MODE_LINEAR", source);
@@ -541,6 +556,7 @@ public sealed class HostedAppModeSourceTests
     {
         var source = File.ReadAllText(FindRepoFile("src", "LightLaunchpad.NativeUi", "LightLaunchpad.NativeUi.cpp"));
         var materialSource = File.ReadAllText(FindRepoFile("src", "LightLaunchpad.NativeUi", "MaterialRenderer.cpp"));
+        var buildScript = File.ReadAllText(FindRepoFile("tools", "build-native-ui.ps1"));
 
         TestAssert.Contains("DrawSearchLiquidMaterialWash", source);
         TestAssert.Contains("DrawSearchHorizontalGlassRim", source);
@@ -549,14 +565,17 @@ public sealed class HostedAppModeSourceTests
         TestAssert.Contains("DrawSearchHorizontalGlassRim(target, rounded, rect, active);", source);
         TestAssert.Contains("DrawSearchLiquidMaterialWash(dc, rect, active);", source);
         TestAssert.Contains("DrawSearchHorizontalGlassRim(dc, rect, active);", source);
-        TestAssert.Contains("SubmitSearchEdgeCommands", materialSource);
-        TestAssert.Contains("SearchEdgeOperation::DrawImage", materialSource);
-        TestAssert.Contains("context->PushAxisAlignedClip", materialSource);
-        TestAssert.Contains("D2D1_COMPOSITE_MODE_SOURCE_COPY", materialSource);
-        TestAssert.Contains("scene.search.active ? 0.16f : 0.10f", materialSource);
-        TestAssert.Contains("D2DColorAlpha(RGB(246, 252, 255), active ? 0.46f : 0.34f)", source);
-        TestAssert.Contains("D2DColorAlpha(RGB(148, 214, 255), active ? 0.24f : 0.16f)", source);
-        TestAssert.Contains("displayText.empty() ? RGB(110, 132, 150) : RGB(34, 54, 72)", source);
+        // One optical desktop material replaces four displaced search bands;
+        // readable search text is still drawn on the separate sharp surface.
+        // Actual refraction/alignment is exercised by native GPU pixel tests.
+        TestAssert.Contains("#include \"GlassOptics.h\"", materialSource);
+        TestAssert.Contains("DrawOpticalDesktop(", materialSource);
+        TestAssert.Contains("glass::CreateEffect(", materialSource);
+        TestAssert.Contains("glass::SetParameters(", materialSource);
+        TestAssert.Contains("src\\LightLaunchpad.NativeUi\\GlassOptics.cpp", buildScript);
+        TestAssert.Contains("DrawSurface(2,", materialSource);
+        TestAssert.Contains("DrawTextWithHalo(context, scene.search.displayText, searchFormat.Get(),", materialSource);
+        TestAssert.DoesNotContain("DrawSearchEdgeCommands(", materialSource);
         TestAssert.DoesNotContain("DrawLiquidGlassFocusLens(target, rounded, rect, active ? 1.12f : 1.06f", source);
         TestAssert.DoesNotContain("DrawLiquidGlassFocusLens(dc, rect, SpotlightSearchCornerRadius, active ? 1.12f : 1.06f", source);
         TestAssert.DoesNotContain("drawBand(topBand", source);
@@ -675,11 +694,18 @@ public sealed class HostedAppModeSourceTests
     public static void NativeUiSource_DoesNotFadeSearchChromePixels()
     {
         var source = File.ReadAllText(FindRepoFile("src", "LightLaunchpad.NativeUi", "LightLaunchpad.NativeUi.cpp"));
+        var alphaHeader = File.ReadAllText(FindRepoFile("src", "LightLaunchpad.NativeUi", "SpotlightAlpha.h"));
+        var buildScript = File.ReadAllText(FindRepoFile("tools", "build-native-ui.ps1"));
 
-        TestAssert.Contains("SpotlightContentCoverageForPixel", source);
-        TestAssert.Contains("if (y < contentClip.top)", source);
-        TestAssert.Contains("const bool persistentControlPixel = PtInRect(&auxiliaryRect, point) != FALSE;", source);
-        TestAssert.Contains("? (persistentControlPixel ? 1.0 : SpotlightContentCoverageForPixel(y, contentClip))", source);
+        // SpotlightAlpha's real-image tests protect full search/auxiliary
+        // coverage and exclusive auxiliary edges; no private math is frozen here.
+        TestAssert.Contains("#include \"SpotlightAlpha.h\"", source);
+        TestAssert.Contains("llp::spotlight::ApplyAlpha(", source);
+        TestAssert.Contains("geometry::Rect contentClip;", alphaHeader);
+        TestAssert.Contains("geometry::Rect auxiliary;", alphaHeader);
+        TestAssert.Contains("parameters.contentClip = metrics.contentClip;", source);
+        TestAssert.Contains("parameters.auxiliary = metrics.auxiliary;", source);
+        TestAssert.Contains("src\\LightLaunchpad.NativeUi\\SpotlightAlpha.cpp", buildScript);
     }
 
     public static void NativeUiSource_EmbedsTrayIconAndPackagesSingleExe()

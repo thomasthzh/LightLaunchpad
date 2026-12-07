@@ -19,10 +19,53 @@ param(
 
     [switch]$PerformanceOnly,
 
-    [uint64]$EvidenceBackgroundWindow = 0
+    [switch]$HiddenResourcesOnly,
+
+    [switch]$DisplayExperienceOnly,
+
+    [switch]$MemoryMap,
+
+    [switch]$PostWorkloadMemoryTimeline,
+
+    [uint64]$EvidenceBackgroundWindow = 0,
+
+    [string]$ExistingExecutable = '',
+
+    [string]$ExistingExecutableSha256 = '',
+
+    [ValidateSet(0, 96, 144, 192)]
+    [int]$EvidenceDpi = 0,
+
+    [ValidateSet('normal', 'reduced-motion', 'opaque', 'high-contrast')]
+    [string]$EvidencePolicy = 'normal',
+
+    [ValidateSet('neutral', 'top-left', 'bottom-right', 'pressed')]
+    [string]$EvidenceInteraction = 'neutral',
+
+    [ValidateSet('results', 'auxiliary')]
+    [string]$EvidenceFocusTarget = 'results',
+
+    [ValidateRange(-8192, 8192)]
+    [int]$EvidenceWindowOffsetX = 0,
+
+    [ValidateRange(-8192, 8192)]
+    [int]$EvidenceWindowOffsetY = 0
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $EvidenceOnly -and ($EvidenceDpi -ne 0 -or $EvidencePolicy -ne 'normal' -or $EvidenceInteraction -ne 'neutral')) {
+    throw 'EvidenceDpi, EvidencePolicy, and EvidenceInteraction are valid only with EvidenceOnly.'
+}
+if (-not $EvidenceOnly -and ($PSBoundParameters.ContainsKey('EvidenceWindowOffsetX') -or $PSBoundParameters.ContainsKey('EvidenceWindowOffsetY'))) {
+    throw 'EvidenceWindowOffsetX and EvidenceWindowOffsetY are valid only with EvidenceOnly.'
+}
+if (-not $EvidenceOnly -and $PSBoundParameters.ContainsKey('EvidenceFocusTarget')) {
+    throw 'EvidenceFocusTarget is valid only with EvidenceOnly.'
+}
+if ($EvidenceFocusTarget -eq 'auxiliary' -and $EvidencePolicy -in @('opaque', 'high-contrast')) {
+    throw 'Auxiliary focus evidence requires normal or reduced-motion glass; actual host solid auxiliary coverage is not exported.'
+}
+$llpEvidenceSolid = $EvidenceOnly -and $EvidencePolicy -in @('opaque', 'high-contrast')
 
 $llpSpecialScenarioCount = @(
     $TransparentTransitionFailure.IsPresent,
@@ -39,6 +82,23 @@ if ($EvidenceOnly -and ($MaterialFailure -ne 'None' -or $llpSpecialScenarioCount
 }
 if ($PerformanceOnly -and ([string]::IsNullOrWhiteSpace($EvidenceDirectory) -or $EvidenceOnly -or $MaterialFailure -ne 'None' -or $llpSpecialScenarioCount -ne 0)) {
     throw 'PerformanceOnly requires an evidence directory and the normal high-fidelity flow without another scenario.'
+}
+if ($HiddenResourcesOnly -and ([string]::IsNullOrWhiteSpace($EvidenceDirectory) -or $PerformanceOnly -or $EvidenceOnly -or $llpSpecialScenarioCount -ne 0)) {
+    throw 'HiddenResourcesOnly requires an evidence directory and no other specialized scenario.'
+}
+if ($DisplayExperienceOnly -and ([string]::IsNullOrWhiteSpace($EvidenceDirectory) -or $HiddenResourcesOnly -or $PerformanceOnly -or $EvidenceOnly -or $llpSpecialScenarioCount -ne 0)) {
+    throw 'DisplayExperienceOnly requires an evidence directory and no other specialized scenario.'
+}
+if (-not [string]::IsNullOrWhiteSpace($ExistingExecutable) -or -not [string]::IsNullOrWhiteSpace($ExistingExecutableSha256)) {
+    if ((-not $DisplayExperienceOnly -and -not $EvidenceOnly -and -not $PerformanceOnly -and -not $HiddenResourcesOnly) -or [string]::IsNullOrWhiteSpace($ExistingExecutable) -or $ExistingExecutableSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+        throw 'ExistingExecutable requires DisplayExperienceOnly, EvidenceOnly, PerformanceOnly, or HiddenResourcesOnly, an exact Development test executable, and its expected SHA256.'
+    }
+}
+if ($MemoryMap -and -not $HiddenResourcesOnly) {
+    throw 'MemoryMap is a diagnostic adjunct to HiddenResourcesOnly, never a performance measurement.'
+}
+if ($PostWorkloadMemoryTimeline -and (-not $PerformanceOnly -or $MemoryMap)) {
+    throw 'PostWorkloadMemoryTimeline requires PerformanceOnly without MemoryMap; extra observations never replace the original two-second result.'
 }
 if ($EvidenceBackgroundWindow -ne 0 -and -not $EvidenceOnly) {
     throw 'EvidenceBackgroundWindow is valid only with EvidenceOnly.'
@@ -61,7 +121,12 @@ $llpReadyPath = Join-Path $llpTempRoot 'spotlight-ready.json'
 $llpLogPath = Join-Path $llpTempRoot 'spotlight-flow.log'
 $llpTarget = Join-Path $llpTempRoot 'LaunchProbeTarget.exe'
 $llpProcess = $null
+$llpDisplayBackgroundProcess = $null
+$llpDisplayBackgroundWindow = [IntPtr]::Zero
 $llpTestMonitorDevice = '\\.\DISPLAY1'
+$llpSettingsRegisteredHotkey = $false
+$llpVisibleMemorySampler = $null
+$llpEvidenceOriginalCursor = $null
 
 function Assert-Equal {
     param([object]$Expected, [object]$Actual, [string]$Message)
@@ -71,6 +136,46 @@ function Assert-Equal {
 function Assert-True {
     param([bool]$Condition, [string]$Message)
     if (-not $Condition) { throw $Message }
+}
+
+function Get-LlpEvidenceWindowOffsetRect($Rect, $Monitor, [ValidateRange(-8192, 8192)][int]$OffsetX, [ValidateRange(-8192, 8192)][int]$OffsetY) {
+    $llpLeft = [long]$Rect.left + $OffsetX
+    $llpTop = [long]$Rect.top + $OffsetY
+    $llpRight = [long]$Rect.right + $OffsetX
+    $llpBottom = [long]$Rect.bottom + $OffsetY
+    Assert-True ($llpRight -gt $llpLeft -and $llpBottom -gt $llpTop -and
+        $llpLeft -ge [long]$Monitor.left -and $llpTop -ge [long]$Monitor.top -and
+        $llpRight -le [long]$Monitor.right -and $llpBottom -le [long]$Monitor.bottom) 'The explicit evidence window offset would put the full HWND outside DISPLAY1.'
+    [pscustomobject]@{ left = [int]$llpLeft; top = [int]$llpTop; right = [int]$llpRight; bottom = [int]$llpBottom }
+}
+
+function Get-LlpEvidenceCandidateBounds($WindowRect) {
+    $llpAvailableWidth = [long]$WindowRect.right - [long]$WindowRect.left
+    $llpAvailableHeight = [long]$WindowRect.bottom - [long]$WindowRect.top
+    if ($llpAvailableWidth -le 0 -or $llpAvailableHeight -le 0) { throw 'Evidence candidate requires a positive window rectangle.' }
+    $llpCandidateWidth = [int][Math]::Min([long]240, $llpAvailableWidth)
+    $llpCandidateHeight = [int][Math]::Min([long]160, $llpAvailableHeight)
+    $llpCandidateLeft = [long]$WindowRect.left + [long][Math]::Floor(($llpAvailableWidth - $llpCandidateWidth) / 2.0)
+    $llpCandidateTop = [long]$WindowRect.top + [long][Math]::Floor(($llpAvailableHeight - $llpCandidateHeight) / 2.0)
+    [pscustomobject]@{ left = [int]$llpCandidateLeft; top = [int]$llpCandidateTop
+        right = [int]($llpCandidateLeft + $llpCandidateWidth); bottom = [int]($llpCandidateTop + $llpCandidateHeight)
+        width = $llpCandidateWidth; height = $llpCandidateHeight }
+}
+
+function Assert-LlpEvidenceFocusState($Ready, [ValidateSet('results', 'auxiliary')][string]$Target) {
+    Assert-True ($null -ne $Ready -and [string]$Ready.focus -eq $Target) 'Actual evidence focus does not match its requested keyboard target.'
+    Assert-True ([bool]$Ready.auxiliaryPresentation.focused -eq ($Target -eq 'auxiliary')) 'Actual submitted auxiliary focus disagrees with host keyboard focus.'
+    if ($Target -eq 'auxiliary') {
+        Assert-True (-not [bool]$Ready.solidSurface) 'Auxiliary evidence used unexported solid auxiliary painting.'
+    }
+    # Legacy focusedResultPath is the selected-item path, not active keyboard
+    # focus authority. Only the real focus enum determines result focus here.
+    if (-not [bool]$Ready.solidSurface) {
+        Assert-True ([bool]$Ready.materialAuxiliaryRendered -and
+            [bool]$Ready.materialAuxiliaryFocused -eq ($Target -eq 'auxiliary') -and
+            [uint64]$Ready.materialAuxiliarySceneGeneration -eq [uint64]$Ready.materialSceneGeneration -and
+            [uint64]$Ready.materialAuxiliarySceneGeneration -eq [uint64]$Ready.materialPresentedSceneGeneration) 'Actual evidence auxiliary focus is not bound to its committed scene.'
+    }
 }
 
 function Wait-LlpCondition {
@@ -98,7 +203,7 @@ function Test-LlpFileReadyForLaunch {
 function Write-LlpNavigationDiagnostic {
     param([string]$Stage)
     $llpNavigationState = Get-LlpReadyState
-    Write-Output "METRIC SpotlightNavigation stage=$Stage focus=$([string]$llpNavigationState.focus) uiaSearchFocused=$([bool]$llpElement.Current.HasKeyboardFocus) foregroundHwnd=$([uint64]$llpNavigationState.foregroundWindow) foregroundPid=$([uint32]$llpNavigationState.foregroundProcessId) composing=$([bool]$llpNavigationState.searchComposing) searchValue='$([string]$llpNavigationState.searchValue)' visible=$([bool]$llpNavigationState.windowVisible) sceneGeneration=$([uint64]$llpNavigationState.materialSceneGeneration)"
+    Write-Output "METRIC SpotlightNavigation stage=$Stage focus=$([string]$llpNavigationState.focus) uiaSearchFocused=$([bool]$llpElement.Current.HasKeyboardFocus) foregroundHwnd=$([uint64]$llpNavigationState.foregroundWindow) foregroundPid=$([uint32]$llpNavigationState.foregroundProcessId) composing=$([bool]$llpNavigationState.searchComposing) searchValue='$([string]$llpNavigationState.searchValue)' visible=$([bool]$llpNavigationState.windowVisible) actualVisible=$([LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)) actualForegroundHwnd=$([LightLaunchpadSpotlightProbeNative]::GetForegroundWindow()) motionTargetVisible=$([bool]$llpNavigationState.motionTargetVisible) sceneGeneration=$([uint64]$llpNavigationState.materialSceneGeneration)"
 }
 
 function Send-LlpText {
@@ -118,13 +223,25 @@ function Send-LlpKey {
 
 function Show-LlpWithConfiguredHotkey {
     param([IntPtr]$Window)
-    if ($MaterialFailure -eq 'None') {
+    if ($MaterialFailure -eq 'None' -or $llpSettingsRegisteredHotkey) {
         [LightLaunchpadSpotlightProbeNative]::PressAlt9()
     }
     else {
         [void][LightLaunchpadSpotlightProbeNative]::SendMessage($Window, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
     }
-    Wait-LlpCondition { [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($Window) } 3000 'The configured test hotkey path did not show the requested surface.'
+    try {
+        Wait-LlpCondition { [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($Window) } 3000 'The configured test hotkey path did not show the requested surface.'
+    }
+    catch {
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($Window, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+        Write-Output ('METRIC SpotlightHotkeyFailure ready=' + ((Get-LlpReadyState) | Select-Object windowVisible, motionActive, motionTargetVisible, motionOpacity, displayMode, materialPath, materialState, materialRequestedActivation, materialCommittedActivation, foregroundWindow, foregroundProcessId, searchValue | ConvertTo-Json -Depth 4 -Compress))
+        Write-Output ('METRIC SpotlightHotkeyFailure settings=' + (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $llpDataDirectory 'settings.json')))
+        if (Test-Path -LiteralPath $llpLogPath) {
+            Select-String -LiteralPath $llpLogPath -SimpleMatch 'hotkey-registered' | ForEach-Object { Write-Output ('METRIC SpotlightStartupHotkey ' + $_.Line) }
+            Get-Content -Encoding UTF8 -LiteralPath $llpLogPath -Tail 25 | Write-Output
+        }
+        throw
+    }
 }
 
 function Get-LlpMarkerNames {
@@ -221,13 +338,130 @@ function Wait-LlpMarkerProcessesExited {
     }
 }
 
+function Open-LlpReadyStateReader([string]$Path) {
+    # ShareDelete alone does not permit classic MoveFileEx replacement of an
+    # open destination. Get-LlpReadyState must close this reader before parsing.
+    $llpReadyStream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try { return [IO.StreamReader]::new($llpReadyStream, [Text.Encoding]::UTF8, $true) }
+    catch { $llpReadyStream.Dispose(); throw }
+}
+
 function Get-LlpReadyState {
+    param([switch]$SnapshotOnly)
+    if ($SnapshotOnly) {
+        if (-not $EvidenceOnly -or $null -eq $llpProcess -or $llpWindow -eq [IntPtr]::Zero) { return $null }
+        try {
+            if ([LightLaunchpadSpotlightProbeNative]::WindowProcessId($llpWindow) -ne [uint32]$llpProcess.Id) { return $null }
+            $llpSnapshotReply = [UIntPtr]::Zero
+            $llpSnapshotSent = [LightLaunchpadSpotlightProbeNative]::SendMessageTimeout($llpWindow, 0x804B, [UIntPtr]::new([uint64]7), [IntPtr]::Zero, 3, 100, [ref]$llpSnapshotReply)
+            if ($llpSnapshotSent -eq [IntPtr]::Zero -or $llpSnapshotReply.ToUInt64() -ne 1) { return $null }
+        }
+        catch { return $null }
+    }
     if (-not (Test-Path -LiteralPath $llpReadyPath)) { return $null }
     try {
-        return Get-Content -Raw -Encoding UTF8 -LiteralPath $llpReadyPath | ConvertFrom-Json
+        $llpReadyReader = Open-LlpReadyStateReader $llpReadyPath
+        try { $llpReadyJson = $llpReadyReader.ReadToEnd() }
+        finally { $llpReadyReader.Dispose() }
+        return $llpReadyJson | ConvertFrom-Json
     }
     catch {
         return $null
+    }
+}
+
+function Save-LlpPostWorkloadMemoryTimeline {
+    # Called only AFTER performance.json is finalized. All state belongs to the
+    # same already-hidden isolated process; no rendering/input/trim is requested.
+    $llpPostPath = Join-Path $llpEvidenceRoot 'post-workload-memory-timeline.json'
+    if (Test-Path -LiteralPath $llpPostPath) {
+        $llpPostExisting = Get-Item -LiteralPath $llpPostPath -Force
+        Assert-True (-not $llpPostExisting.PSIsContainer -and ($llpPostExisting.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'Post-workload diagnostic target must be an ordinary file.'
+    }
+    Assert-True ($null -ne $llpPerformanceReady.PSObject.Properties['readySnapshotProtocolVersion'] -and [int]$llpPerformanceReady.readySnapshotProtocolVersion -eq 1) 'Post-workload diagnostics require the acknowledged read-only snapshot protocol.'
+    $llpPostSamples = @()
+    $llpPostAnchorMilliseconds = ([DateTime]::UtcNow - $llpHiddenStarted).TotalMilliseconds
+    $llpPostClock = [Diagnostics.Stopwatch]::StartNew()
+    $llpPostPreviousPerformance = $llpHiddenPerformanceAfter
+    $llpPostPreviousElapsed = $llpHiddenElapsed * 1000.0
+    foreach ($llpPostAtMilliseconds in @(2000, 4000, 6000, 8000, 20000, 30000)) {
+        $llpPostRemaining = [int][Math]::Ceiling($llpPostAtMilliseconds - $llpPostAnchorMilliseconds - $llpPostClock.Elapsed.TotalMilliseconds)
+        if ($llpPostRemaining -gt 0) { Start-Sleep -Milliseconds $llpPostRemaining }
+        $llpProcess.Refresh()
+        Assert-True (-not $llpProcess.HasExited) 'The exact post-workload process exited before its diagnostic observation.'
+        Assert-Equal ([uint32]$llpProcess.Id) ([LightLaunchpadSpotlightProbeNative]::WindowProcessId($llpWindow)) 'Post-workload HWND no longer belongs to the exact owned process.'
+        $llpPostBefore = [LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)
+        $llpPostElapsed = $llpPostAnchorMilliseconds + $llpPostClock.Elapsed.TotalMilliseconds
+        $llpPostCpuInterval = ($llpPostElapsed - $llpPostPreviousElapsed) / 1000.0
+        $llpPostCpu = Get-LlpCpuPercent $llpPostPreviousPerformance $llpPostBefore $llpPostCpuInterval
+        $llpPostReply = [UIntPtr]::Zero
+        $llpPostSent = [LightLaunchpadSpotlightProbeNative]::SendMessageTimeout($llpWindow, 0x804B, [UIntPtr]::new([uint64]7), [IntPtr]::Zero, 3, 100, [ref]$llpPostReply)
+        Assert-True ($llpPostSent -ne [IntPtr]::Zero -and $llpPostReply.ToUInt64() -eq 1) 'Post-workload read-only snapshot was not freshly acknowledged.'
+        $llpPostReady = Get-LlpReadyState
+        Assert-True ($null -ne $llpPostReady) 'Post-workload acknowledged ready snapshot could not be read.'
+        foreach ($llpPostField in @('windowVisible', 'materialState', 'materialPresentedFrames', 'materialAcquiredFrames', 'directRendererResident', 'spotlightLayerResident', 'spotlightBackdropResident', 'residentIconCount', 'pendingIconCount', 'hiddenIconResults')) {
+            Assert-True ($null -ne $llpPostReady.PSObject.Properties[$llpPostField]) "Post-workload snapshot omitted $llpPostField."
+        }
+        $llpPostMapStarted = $llpPostAnchorMilliseconds + $llpPostClock.Elapsed.TotalMilliseconds
+        $llpPostMap = [LightLaunchpadSpotlightProbeNative]::ReadMemoryMap($llpProcess.Handle)
+        $llpPostMapCompleted = $llpPostAnchorMilliseconds + $llpPostClock.Elapsed.TotalMilliseconds
+        $llpPostAfter = [LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)
+        $llpProcess.Refresh()
+        $llpPostSamples += [pscustomobject]@{
+            stage = $(if ($llpPostAtMilliseconds -eq 2000) { 'post-result-baseline' } else { "hidden-after-$($llpPostAtMilliseconds / 1000)s" })
+            scheduledMilliseconds = $llpPostAtMilliseconds
+            elapsedSinceHiddenMilliseconds = [Math]::Round($llpPostElapsed, 3)
+            scheduleLatenessMilliseconds = [Math]::Round([Math]::Max(0, $llpPostElapsed - $llpPostAtMilliseconds), 3)
+            capturedUtc = [DateTime]::UtcNow.ToString('o')
+            cpuIntervalMilliseconds = [Math]::Round($llpPostCpuInterval * 1000.0, 3)
+            cpuPercentSincePreviousSample = [Math]::Round($llpPostCpu, 4)
+            privateBytesBeforeScan = [uint64]$llpPostBefore[0]
+            privateBytesAfterScan = [uint64]$llpPostAfter[0]
+            threadCountAfterScan = $llpProcess.Threads.Count
+            handleCountAfterScan = $llpProcess.HandleCount
+            mapStartedSinceHiddenMilliseconds = [Math]::Round($llpPostMapStarted, 3)
+            mapCompletedSinceHiddenMilliseconds = [Math]::Round($llpPostMapCompleted, 3)
+            actualWindowVisible = [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)
+            readyWindowVisible = [bool]$llpPostReady.windowVisible
+            materialState = [string]$llpPostReady.materialState
+            acquiredFrames = [uint64]$llpPostReady.materialAcquiredFrames
+            presentedFrames = [uint64]$llpPostReady.materialPresentedFrames
+            acquiredUnchangedFromOriginal = [uint64]$llpPostReady.materialAcquiredFrames -eq $llpHiddenAcquiredAfter
+            presentedUnchangedFromOriginal = [uint64]$llpPostReady.materialPresentedFrames -eq $llpHiddenPresentedAfter
+            directRendererResident = [bool]$llpPostReady.directRendererResident
+            spotlightLayerResident = [bool]$llpPostReady.spotlightLayerResident
+            spotlightBackdropResident = [bool]$llpPostReady.spotlightBackdropResident
+            residentIconCount = [int]$llpPostReady.residentIconCount
+            pendingIconCount = [int]$llpPostReady.pendingIconCount
+            hiddenIconResults = [uint64]$llpPostReady.hiddenIconResults
+            memoryMap = $llpPostMap
+        }
+        [ordered]@{
+            schemaVersion = 1
+            kind = 'post-workload-memory-retirement-diagnostic-only'
+            diagnosticOnly = $true
+            complete = $llpPostSamples.Count -eq 6
+            nativeUiPid = $llpProcess.Id
+            executableSha256 = $llpExecutableSha256
+            buildIdentity = $llpExecutableBuildIdentity
+            rendererEvidenceMode = ($llpArguments -contains '--spotlight-ownership-probe')
+            sourcePerformanceFile = 'performance.json'
+            workload = [ordered]@{ warmOpenCount = $llpPerformanceEvidence.warmOpenCount; interactionFrameCount = $llpPerformanceEvidence.interactionFrameCount; focusChangeCount = $llpPerformanceEvidence.focusChangeCount }
+            originalTwoSecondObservation = [ordered]@{
+                elapsedMilliseconds = $llpPerformanceEvidence.hiddenObservationMilliseconds
+                privateBytes = $llpPerformanceEvidence.hiddenPrivateBytes
+                cpuPercent = $llpPerformanceEvidence.hiddenCpuPercent
+                acquiredBefore = $llpHiddenAcquiredBefore; acquiredAfter = $llpHiddenAcquiredAfter
+                presentedBefore = $llpHiddenPresentedBefore; presentedAfter = $llpHiddenPresentedAfter
+            }
+            measurement = 'Extra observations begin after the original fair workload and two-second result are finalized. Scheduled stages may be late: use measured monotonic elapsed and scan timestamps. VirtualQueryEx metadata is read-only/non-atomic, not allocation ownership. MEM_IMAGE/MEM_MAPPED totals may include private COW; ReservedBytes is not committed memory; process Private Bytes exclude GPU memory.'
+            clock = 'Original hidden-start UTC anchor captured at diagnostic entry; monotonic Stopwatch thereafter. The original two-second collector is unchanged.'
+            cpuScope = 'Between pre-snapshot process reads, all logical cores; includes previous diagnostic snapshot requests and is not performance acceptance.'
+            samples = $llpPostSamples
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $llpPostPath -Encoding UTF8
+        Write-Output "DIAGNOSTIC SpotlightPostWorkloadMemory targetMs=$llpPostAtMilliseconds elapsedMs=$([Math]::Round($llpPostElapsed, 3)) privateBytes=$([uint64]$llpPostBefore[0]) cpuPercent=$([Math]::Round($llpPostCpu, 4)) scanMs=$($llpPostMap.ScanMilliseconds)"
+        $llpPostPreviousPerformance = $llpPostBefore
+        $llpPostPreviousElapsed = $llpPostElapsed
     }
 }
 
@@ -299,6 +533,39 @@ function Save-LlpScreenEvidence {
         }
         try {
             $llpBitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+            if ($EvidenceOnly -and $EvidenceBackgroundWindow -ne 0) {
+                # Read-only point ownership helps distinguish an external HWND
+                # from a real material-boundary defect; no failure is waived.
+                $llpPointOwners = @(
+                    [LightLaunchpadSpotlightProbeNative]::PointOwners($llpRect.Left, $llpRect.Top),
+                    [LightLaunchpadSpotlightProbeNative]::PointOwners($llpRect.Right - 1, $llpRect.Top),
+                    [LightLaunchpadSpotlightProbeNative]::PointOwners($llpRect.Left, $llpRect.Bottom - 1),
+                    [LightLaunchpadSpotlightProbeNative]::PointOwners($llpRect.Right - 1, $llpRect.Bottom - 1),
+                    [LightLaunchpadSpotlightProbeNative]::PointOwners($llpRect.Right - 10, $llpRect.Bottom - 1),
+                    [LightLaunchpadSpotlightProbeNative]::PointOwners($llpRect.Right + 5, $llpRect.Bottom + 5)
+                )
+                $llpPointOwners | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath ($Path + '.window-owners.json') -Encoding UTF8
+                $llpPadding = 40
+                $llpPadBitmap = [System.Drawing.Bitmap]::new($llpPadding * 2, $llpPadding * 2)
+                $llpPadGraphics = [System.Drawing.Graphics]::FromImage($llpPadBitmap)
+                try {
+                    $llpPadDestination = $llpPadGraphics.GetHdc()
+                    $llpPadScreen = [LightLaunchpadSpotlightProbeNative]::GetDC([IntPtr]::Zero)
+                    try {
+                        Assert-True ($llpPadScreen -ne [IntPtr]::Zero) 'Could not acquire padded evidence desktop DC.'
+                        Assert-True ([LightLaunchpadSpotlightProbeNative]::BitBlt(
+                            $llpPadDestination, 0, 0, $llpPadding * 2, $llpPadding * 2,
+                            $llpPadScreen, $llpRect.Right - $llpPadding, $llpRect.Bottom - $llpPadding, 0x40CC0020
+                        )) 'Could not capture the same layered compositor pixels around the evidence corner.'
+                    }
+                    finally {
+                        if ($llpPadScreen -ne [IntPtr]::Zero) { [void][LightLaunchpadSpotlightProbeNative]::ReleaseDC([IntPtr]::Zero, $llpPadScreen) }
+                        $llpPadGraphics.ReleaseHdc($llpPadDestination)
+                    }
+                    $llpPadBitmap.Save($Path + '.bottom-right-context.png', [System.Drawing.Imaging.ImageFormat]::Png)
+                }
+                finally { $llpPadGraphics.Dispose(); $llpPadBitmap.Dispose() }
+            }
             $llpMarkerPixels = 0
             for ($llpY = [int]$MarkerBounds.top; $llpY -lt [int]$MarkerBounds.bottom; $llpY++) {
                 for ($llpX = [int]$MarkerBounds.left; $llpX -lt [int]$MarkerBounds.right; $llpX++) {
@@ -362,6 +629,8 @@ public static class LightLaunchpadSpotlightProbeNative {
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO { public uint Size; public RECT Monitor, Work; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)]
     private struct PROCESS_MEMORY_COUNTERS_EX {
         public uint cb;
         public uint PageFaultCount;
@@ -396,6 +665,10 @@ public static class LightLaunchpadSpotlightProbeNative {
     private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr state);
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    public static uint WindowProcessId(IntPtr hwnd) {
+        uint pid;
+        return GetWindowThreadProcessId(hwnd, out pid) != 0 ? pid : 0;
+    }
     [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")]
@@ -403,11 +676,78 @@ public static class LightLaunchpadSpotlightProbeNative {
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int count);
+    private static object PointOwnerDetails(IntPtr hwnd) {
+        uint pid;
+        bool pidKnown = GetWindowThreadProcessId(hwnd, out pid) != 0;
+        var name = new StringBuilder(256);
+        bool classKnown = GetClassNameW(hwnd, name, name.Capacity) != 0;
+        RECT rect;
+        bool rectKnown = GetWindowRect(hwnd, out rect);
+        uint affinity;
+        bool affinityKnown = GetWindowDisplayAffinity(hwnd, out affinity);
+        return new { hwnd = hwnd.ToInt64(), pidKnown, pid, classKnown,
+            windowClass = name.ToString(), rectKnown, rect, affinityKnown, affinity };
+    }
+    public static object PointOwners(int x, int y) {
+        string observedAtUtc = DateTime.UtcNow.ToString("o");
+        IntPtr hit = WindowFromPoint(new POINT { X = x, Y = y });
+        IntPtr root = GetAncestor(hit, 2);
+        // Read direct hit/root immediately, independently of EnumWindows:
+        // transient shell surfaces may be absent from the overlap enumeration.
+        object hitOwner = PointOwnerDetails(hit);
+        object rootOwner = PointOwnerDetails(root);
+        var overlaps = new List<object>();
+        EnumWindows(delegate(IntPtr hwnd, IntPtr state) {
+            RECT rect;
+            if (!IsWindowVisible(hwnd) || !GetWindowRect(hwnd, out rect) || x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) return true;
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            var name = new StringBuilder(256);
+            GetClassNameW(hwnd, name, name.Capacity);
+            uint affinity;
+            bool affinityKnown = GetWindowDisplayAffinity(hwnd, out affinity);
+            overlaps.Add(new { hwnd = hwnd.ToInt64(), pid, windowClass = name.ToString(), rect, affinityKnown, affinity });
+            return overlaps.Count < 16;
+        }, IntPtr.Zero);
+        return new { x, y, observedAtUtc, hitHwnd = hit.ToInt64(), rootHwnd = root.ToInt64(),
+            hitOwner, rootOwner, overlaps };
+    }
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageText(IntPtr hwnd, uint message, UIntPtr wParam, string text);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageBuffer(IntPtr hwnd, uint message, UIntPtr wParam, StringBuilder text);
+    public static bool SetControlText(IntPtr hwnd, string text) {
+        return SendMessageText(hwnd, 0x000C, UIntPtr.Zero, text) != IntPtr.Zero;
+    }
+    public static string ControlText(IntPtr hwnd) {
+        var length = SendMessage(hwnd, 0x000E, UIntPtr.Zero, IntPtr.Zero).ToInt32();
+        var text = new StringBuilder(length + 1);
+        SendMessageBuffer(hwnd, 0x000D, new UIntPtr((uint)text.Capacity), text);
+        return text.ToString();
+    }
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
+    public static RECT MonitorWorkArea(IntPtr hwnd) {
+        var info = new MONITORINFO();
+        info.Size = (uint)Marshal.SizeOf(typeof(MONITORINFO));
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, 2), ref info)) throw new InvalidOperationException("Cannot inspect the Spotlight monitor work area.");
+        return info.Work;
+    }
+    [DllImport("user32.dll")]
     public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")]
     public static extern bool UpdateWindow(IntPtr hwnd);
     [DllImport("user32.dll")]
     public static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")]
@@ -434,6 +774,8 @@ public static class LightLaunchpadSpotlightProbeNative {
     public static extern int DwmFlush();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessage(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, UIntPtr extraInfo);
     [DllImport("user32.dll")]
@@ -456,6 +798,83 @@ public static class LightLaunchpadSpotlightProbeNative {
     private static extern bool GetProcessMemoryInfo(IntPtr process, out PROCESS_MEMORY_COUNTERS_EX counters, uint size);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessTimes(IntPtr process, out FILETIME creation, out FILETIME exit, out FILETIME kernel, out FILETIME user);
+    [DllImport("user32.dll")]
+    public static extern uint GetGuiResources(IntPtr process, uint flags);
+
+    // Explicit x64 layout: keep reserved address space separate from commitment.
+    [StructLayout(LayoutKind.Explicit, Size = 48)]
+    private struct MEMORY_BASIC_INFORMATION64 {
+        [FieldOffset(0)] public ulong BaseAddress;
+        [FieldOffset(8)] public ulong AllocationBase;
+        [FieldOffset(16)] public uint AllocationProtect;
+        [FieldOffset(24)] public ulong RegionSize;
+        [FieldOffset(32)] public uint State;
+        [FieldOffset(36)] public uint Protect;
+        [FieldOffset(40)] public uint Type;
+    }
+    public sealed class MemoryRegion {
+        public string BaseAddress;
+        public string AllocationBase;
+        public ulong Bytes;
+        public uint State;
+        public uint Type;
+        public uint Protect;
+        public string MappedFile;
+    }
+    public sealed class MemoryMapSnapshot {
+        public double ScanMilliseconds;
+        public ulong PrivateCommittedBytes;
+        public ulong ImageCommittedBytes;
+        public ulong MappedCommittedBytes;
+        public ulong ReservedBytes;
+        public MemoryRegion[] Regions;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern UIntPtr VirtualQueryEx(IntPtr process, IntPtr address, out MEMORY_BASIC_INFORMATION64 information, UIntPtr length);
+    [DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetMappedFileNameW(IntPtr process, IntPtr address, StringBuilder name, uint size);
+
+    public static MemoryMapSnapshot ReadMemoryMap(IntPtr process) {
+        if (IntPtr.Size != 8) throw new InvalidOperationException("MemoryMap requires a 64-bit harness.");
+        var result = new MemoryMapSnapshot();
+        var regions = new List<MemoryRegion>();
+        var names = new Dictionary<ulong, string>();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        ulong address = 0;
+        for (int query = 0; ; ++query) {
+            if (query >= 100000 || timer.ElapsedMilliseconds > 10000) throw new InvalidOperationException("MemoryMap scan exceeded its bound.");
+            MEMORY_BASIC_INFORMATION64 information;
+            ulong bytes = VirtualQueryEx(process, new IntPtr(checked((long)address)), out information, new UIntPtr(48)).ToUInt64();
+            if (bytes == 0) {
+                int error = Marshal.GetLastWin32Error();
+                // Above the accessible address space, VirtualQueryEx returns 87.
+                if (error != 87) throw new System.ComponentModel.Win32Exception(error, "VirtualQueryEx failed before completing the address space.");
+                break;
+            }
+            if (bytes != 48 || information.RegionSize == 0) throw new InvalidOperationException("MemoryMap returned an invalid x64 region.");
+            if (information.State == 0x1000 || information.State == 0x2000) {
+                string name = "";
+                if (information.Type == 0x1000000 || information.Type == 0x40000) {
+                    if (!names.TryGetValue(information.AllocationBase, out name)) {
+                        var path = new StringBuilder(32768);
+                        name = GetMappedFileNameW(process, new IntPtr(checked((long)information.BaseAddress)), path, (uint)path.Capacity) == 0 ? "" : path.ToString();
+                        names[information.AllocationBase] = name;
+                    }
+                }
+                regions.Add(new MemoryRegion { BaseAddress = "0x" + information.BaseAddress.ToString("X"), AllocationBase = "0x" + information.AllocationBase.ToString("X"), Bytes = information.RegionSize, State = information.State, Type = information.Type, Protect = information.Protect, MappedFile = name });
+                if (information.State == 0x2000) result.ReservedBytes += information.RegionSize;
+                else if (information.Type == 0x20000) result.PrivateCommittedBytes += information.RegionSize;
+                else if (information.Type == 0x1000000) result.ImageCommittedBytes += information.RegionSize;
+                else if (information.Type == 0x40000) result.MappedCommittedBytes += information.RegionSize;
+            }
+            ulong next = checked(information.BaseAddress + information.RegionSize);
+            if (next <= address) throw new InvalidOperationException("MemoryMap scan did not advance.");
+            address = next;
+        }
+        result.ScanMilliseconds = timer.Elapsed.TotalMilliseconds;
+        result.Regions = regions.ToArray();
+        return result;
+    }
 
     private static ulong FileTimeValue(FILETIME value) { return ((ulong)value.High << 32) | value.Low; }
     public static ulong[] GetProcessPerformance(IntPtr process) {
@@ -465,6 +884,64 @@ public static class LightLaunchpadSpotlightProbeNative {
         FILETIME creation, exit, kernel, user;
         if (!GetProcessTimes(process, out creation, out exit, out kernel, out user)) throw new InvalidOperationException("GetProcessTimes failed.");
         return new ulong[] { memory.PrivateUsage.ToUInt64(), memory.WorkingSetSize.ToUInt64(), FileTimeValue(kernel), FileTimeValue(user) };
+    }
+
+    // This thread belongs only to the test host, not NativeUi. It reads the
+    // exact process while its exact HWND is visible, including synchronous
+    // opening work that a PowerShell polling loop cannot observe.
+    public sealed class VisibleMemorySampler : IDisposable {
+        private readonly IntPtr process;
+        private readonly IntPtr window;
+        private readonly System.Threading.ManualResetEvent stop = new System.Threading.ManualResetEvent(false);
+        private readonly System.Threading.Thread worker;
+        private readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        private double previousSampleMs;
+        private bool disposed;
+        private string failure;
+        public ulong PeakPrivateBytes;
+        public uint SampleCount;
+        public double MinimumVisibleSampleGapMs = double.MaxValue;
+        public double MaximumVisibleSampleGapMs;
+        public const int RequestedIntervalMs = 10;
+        public VisibleMemorySampler(IntPtr process, IntPtr window) {
+            this.process = process;
+            this.window = window;
+            worker = new System.Threading.Thread(Run);
+            worker.IsBackground = true;
+            worker.Name = "LLP test visible memory sampler";
+            worker.Start();
+        }
+        private void Sample() {
+            if (!IsWindowVisible(window)) return;
+            PROCESS_MEMORY_COUNTERS_EX memory;
+            uint size = (uint)Marshal.SizeOf(typeof(PROCESS_MEMORY_COUNTERS_EX));
+            if (!GetProcessMemoryInfo(process, out memory, size)) throw new InvalidOperationException("Visible memory sample failed.");
+            double nowMs = clock.Elapsed.TotalMilliseconds;
+            if (SampleCount != 0) {
+                double gap = nowMs - previousSampleMs;
+                MinimumVisibleSampleGapMs = Math.Min(MinimumVisibleSampleGapMs, gap);
+                MaximumVisibleSampleGapMs = Math.Max(MaximumVisibleSampleGapMs, gap);
+            }
+            previousSampleMs = nowMs;
+            PeakPrivateBytes = Math.Max(PeakPrivateBytes, memory.PrivateUsage.ToUInt64());
+            ++SampleCount;
+        }
+        private void Run() {
+            try {
+                Sample();
+                while (!stop.WaitOne(RequestedIntervalMs)) Sample();
+                Sample();
+            }
+            catch (Exception error) { failure = error.Message; }
+        }
+        public void Dispose() {
+            if (disposed) return;
+            stop.Set();
+            if (!worker.Join(2000)) throw new InvalidOperationException("Visible memory sampler did not stop.");
+            stop.Dispose();
+            disposed = true;
+            if (failure != null) throw new InvalidOperationException(failure);
+        }
     }
 
     private static uint[] FindProcessIds(Func<string, bool> matches) {
@@ -533,9 +1010,13 @@ public static class LightLaunchpadSpotlightProbeNative {
         keybd_event(0x12, 0, KeyUp, UIntPtr.Zero);
     }
     public static IntPtr CreateAuxiliaryWindow(int x, int y, int width, int height) {
+        return CreateAuxiliaryWindow(x, y, width, height, true);
+    }
+    public static IntPtr CreateAuxiliaryWindow(int x, int y, int width, int height, bool activate) {
         const uint ToolWindow = 0x00000080;
+        const uint NoActivate = 0x08000000;
         const uint OverlappedWindowVisible = 0x10CF0000;
-        return CreateWindowExW(ToolWindow, "STATIC", "LightLaunchpad DISPLAY1 focus probe", OverlappedWindowVisible, x, y, width, height, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        return CreateWindowExW(ToolWindow | (activate ? 0 : NoActivate), "STATIC", "LightLaunchpad DISPLAY1 focus probe", OverlappedWindowVisible, x, y, width, height, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     }
     public static string StableItemId(string sourcePath) {
         string identity = Path.GetFullPath(sourcePath).Replace('/', '\\');
@@ -559,6 +1040,9 @@ public static class LightLaunchpadSpotlightProbeNative {
     Assert-True (
         [LightLaunchpadSpotlightProbeNative]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -ne [IntPtr]::Zero
     ) 'Could not make DISPLAY1 evidence coordinates per-monitor DPI aware.'
+    if ($DisplayExperienceOnly) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'DisplayExperienceProbe.cs') -ReferencedAssemblies System.Drawing
+    }
 
     New-Item -ItemType Directory -Force -Path $llpOutputDirectory, $llpDataDirectory, $llpLocalAppData, $llpUserProfile, $llpLaunchpad | Out-Null
     $llpGpp = (where.exe g++ | Select-Object -First 1)
@@ -567,6 +1051,11 @@ public static class LightLaunchpadSpotlightProbeNative {
     try {
         & $llpGpp 'tests\LightLaunchpad.NativeUi.Tests\LaunchProbeTarget.cpp' -std=c++17 -municode -mwindows -static -static-libgcc -static-libstdc++ -O2 -s -o $llpTarget
         if ($LASTEXITCODE -ne 0) { throw "Launch probe target compilation failed with exit code $LASTEXITCODE." }
+        if ($DisplayExperienceOnly) {
+            $llpDisplayBackgroundExecutable = Join-Path $llpTempRoot 'MaterialEvidenceBackground.exe'
+            & $llpGpp 'tests\LightLaunchpad.NativeUi.Tests\MaterialEvidenceBackground.cpp' -std=c++17 -municode -mwindows -static -static-libgcc -static-libstdc++ -O2 -s -lshell32 -o $llpDisplayBackgroundExecutable
+            if ($LASTEXITCODE -ne 0) { throw "Display experience background compilation failed with exit code $LASTEXITCODE." }
+        }
     }
     finally {
         Pop-Location
@@ -611,8 +1100,42 @@ public static class LightLaunchpadSpotlightProbeNative {
     } | ConvertTo-Json -Depth 8
     [System.IO.File]::WriteAllText((Join-Path $llpDataDirectory 'search-history.json'), $llpSearchHistory, [System.Text.UTF8Encoding]::new($false))
 
-    & (Join-Path $llpRepoRoot 'tools\build-native-ui.ps1') -OutputDirectory $llpOutputDirectory -ProductVersion '1.11.0' -BuildCommit 'spotlightflowtest' -BuildChannel Development | Out-Null
     $llpExecutable = Join-Path $llpOutputDirectory 'LightLaunchpad.NativeUi.exe'
+    $llpExecutableBuildIdentity = 'development:spotlightflowtest'
+    if ([string]::IsNullOrWhiteSpace($ExistingExecutable)) {
+        & (Join-Path $llpRepoRoot 'tools\build-native-ui.ps1') -OutputDirectory $llpOutputDirectory -ProductVersion '1.11.0' -BuildCommit 'spotlightflowtest' -BuildChannel Development | Out-Null
+    }
+    else {
+        $llpExistingPath = (Resolve-Path -LiteralPath $ExistingExecutable -ErrorAction Stop).ProviderPath
+        $llpExistingItem = Get-Item -LiteralPath $llpExistingPath -Force
+        Assert-True (-not $llpExistingItem.PSIsContainer -and ($llpExistingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) 'ExistingExecutable must be an exact regular file.'
+        $llpSourceExecutableSha256 = (Get-FileHash -LiteralPath $llpExistingPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-Equal $ExistingExecutableSha256.ToLowerInvariant() $llpSourceExecutableSha256 'ExistingExecutable byte identity mismatch.'
+        Assert-True ($llpExistingItem.VersionInfo.ProductVersion.StartsWith('1.11.0-dev+', [StringComparison]::Ordinal)) 'ExistingExecutable PE metadata is not the expected Development product version.'
+        Assert-Equal 0 @([LightLaunchpadSpotlightProbeNative]::FindProcessIdsByExecutablePath($llpExistingPath)).Count 'ExistingExecutable is already running; refusing to target another session.'
+        Copy-Item -LiteralPath $llpExistingPath -Destination $llpExecutable
+        $llpIdentityPath = Join-Path $llpTempRoot 'existing-identity.json'
+        $llpIdentityLogPath = Join-Path $llpTempRoot 'existing-identity.log'
+        $llpIdentityProcess = Start-Process -FilePath $llpExecutable -ArgumentList @('--diagnostics-file', $llpIdentityPath, '--diagnostics-log-file', $llpIdentityLogPath) -WindowStyle Hidden -PassThru
+        try {
+            if (-not $llpIdentityProcess.WaitForExit(10000)) { throw 'ExistingExecutable diagnostics exceeded its bound.' }
+            Assert-Equal 0 $llpIdentityProcess.ExitCode 'ExistingExecutable diagnostics failed.'
+        }
+        finally {
+            if (-not $llpIdentityProcess.HasExited) { Stop-Process -Id $llpIdentityProcess.Id -Force; $llpIdentityProcess.WaitForExit() }
+        }
+        $llpIdentity = Get-Content -LiteralPath $llpIdentityPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert-Equal 'development' ([string]$llpIdentity.channel) 'ExistingExecutable channel mismatch.'
+        Assert-True ([string]$llpIdentity.buildId -eq ('development:' + [string]$llpIdentity.commit) -and -not [string]::IsNullOrWhiteSpace([string]$llpIdentity.commit)) 'The supplied Development executable omitted its build identity.'
+        $llpExecutableBuildIdentity = [string]$llpIdentity.buildId
+        Assert-Equal $llpExecutable ([string]$llpIdentity.executablePath) 'ExistingExecutable diagnostics ran a different executable.'
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$llpIdentity.singletonName)) 'ExistingExecutable has no singleton identity.'
+        $llpExistingMutex = $null
+        if ([System.Threading.Mutex]::TryOpenExisting([string]$llpIdentity.singletonName, [ref]$llpExistingMutex)) {
+            $llpExistingMutex.Dispose()
+            throw 'A candidate with the same test singleton is already running; serialize GUI tests.'
+        }
+    }
     $llpExecutableStream = [System.IO.File]::OpenRead($llpExecutable)
     try {
         $llpExecutableHasher = [System.Security.Cryptography.SHA256]::Create()
@@ -622,6 +1145,9 @@ public static class LightLaunchpadSpotlightProbeNative {
         finally { $llpExecutableHasher.Dispose() }
     }
     finally { $llpExecutableStream.Dispose() }
+    if (-not [string]::IsNullOrWhiteSpace($ExistingExecutable)) {
+        Assert-Equal $llpSourceExecutableSha256 $llpExecutableSha256 'The isolated Development executable copy changed bytes.'
+    }
 
     $llpPriorAppData = $env:APPDATA
     $llpPriorLocalAppData = $env:LOCALAPPDATA
@@ -637,11 +1163,14 @@ public static class LightLaunchpadSpotlightProbeNative {
             '--spotlight-flow-ready-file', $llpReadyPath,
             '--diagnostics-log-file', $llpLogPath,
             '--test-monitor-device', $llpTestMonitorDevice,
-            '--adaptive-test-high-contrast', '0',
-            '--adaptive-test-transparency', '1',
-            '--adaptive-test-animations', '1'
+            '--adaptive-test-high-contrast', $(if ($llpEvidenceSolid -and $EvidencePolicy -eq 'high-contrast') { '1' } else { '0' }),
+            '--adaptive-test-transparency', $(if ($llpEvidenceSolid) { '0' } else { '1' }),
+            '--adaptive-test-animations', $(if ($EvidenceOnly -and $EvidencePolicy -eq 'reduced-motion') { '0' } else { '1' })
         )
-        $llpArguments += '--spotlight-ownership-probe'
+        if ($EvidenceDpi -ne 0) { $llpArguments += @('--adaptive-test-dpi', [string]$EvidenceDpi) }
+        # Ownership/freeze evidence keeps a second desktop texture and the hidden
+        # worker alive. Performance must exercise the normal production teardown.
+        if (-not $PerformanceOnly -and -not $HiddenResourcesOnly -and -not $DisplayExperienceOnly -and -not $llpEvidenceSolid) { $llpArguments += '--spotlight-ownership-probe' }
         if ($MaterialFailure -ne 'None') {
             $llpArguments += @('--material-force-failure', $MaterialFailure)
         }
@@ -666,8 +1195,8 @@ public static class LightLaunchpadSpotlightProbeNative {
         if ($ComposeHideLifetime) {
             $llpArguments += '--spotlight-force-compose-hide-lifetime'
         }
-        $llpProcess = Start-Process -FilePath $llpExecutable -ArgumentList $llpArguments -PassThru
-        Write-Output "METRIC SpotlightExecutable pid=$($llpProcess.Id) sha256=$llpExecutableSha256 buildIdentity=development:spotlightflowtest"
+        $llpProcess = Start-Process -FilePath $llpExecutable -ArgumentList $llpArguments -WindowStyle Hidden -PassThru
+        Write-Output "METRIC SpotlightExecutable pid=$($llpProcess.Id) sha256=$llpExecutableSha256 buildIdentity=$llpExecutableBuildIdentity"
     }
     finally {
         $env:APPDATA = $llpPriorAppData
@@ -683,10 +1212,41 @@ public static class LightLaunchpadSpotlightProbeNative {
     $llpCatalogGeneration = [uint64]$llpReady.catalogGeneration
     $llpWindow = [LightLaunchpadSpotlightProbeNative]::FindWindowForProcess([uint32]$llpProcess.Id)
     Assert-True ($llpWindow -ne [IntPtr]::Zero) 'Could not discover the hidden real NativeUi window.'
-    $llpColdHiddenPrivateBytes = if ($PerformanceOnly) {
+    $llpColdHiddenPrivateBytes = if ($PerformanceOnly -or $HiddenResourcesOnly) {
         [uint64]([LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)[0])
     }
     else { [uint64]0 }
+    $llpMemorySamples = @()
+    $llpMemoryClock = [System.Diagnostics.Stopwatch]::StartNew()
+    $llpFirstHideClock = $null
+    function Save-LlpMemoryMap([string]$Stage) {
+        if (-not $MemoryMap) { return }
+        $llpMemoryBefore = [uint64]([LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)[0])
+        $llpMap = [LightLaunchpadSpotlightProbeNative]::ReadMemoryMap($llpProcess.Handle)
+        $llpProcess.Refresh()
+        $script:llpMemorySamples += [pscustomobject]@{
+            stage = $Stage
+            capturedUtc = [DateTime]::UtcNow.ToString('o')
+            elapsedSinceColdMilliseconds = $llpMemoryClock.Elapsed.TotalMilliseconds
+            elapsedSinceFirstHideMilliseconds = $(if ($null -ne $script:llpFirstHideClock) { $script:llpFirstHideClock.Elapsed.TotalMilliseconds } else { $null })
+            privateBytesBeforeScan = $llpMemoryBefore
+            privateBytes = [uint64]([LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)[0])
+            threadCount = $llpProcess.Threads.Count
+            memoryMap = $llpMap
+        }
+        $llpMemoryEvidenceRoot = [System.IO.Path]::GetFullPath($EvidenceDirectory)
+        New-Item -ItemType Directory -Force -Path $llpMemoryEvidenceRoot | Out-Null
+        Assert-True (((Get-Item -LiteralPath $llpMemoryEvidenceRoot -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) 'Memory map evidence root must not be a reparse point.'
+        [ordered]@{
+            executableSha256 = $llpExecutableSha256
+            buildIdentity = $llpExecutableBuildIdentity
+            rendererEvidenceMode = $false
+            materialFailure = $MaterialFailure
+            measurement = 'Read-only, non-atomic VirtualQueryEx metadata; not allocation ownership or latency evidence. Stage times are minimum waits; use measured elapsed fields. MEM_IMAGE/MEM_MAPPED may contain private copy-on-write pages and do not reconcile exactly with PrivateUsage. ReservedBytes is not committed memory.'
+            samples = $script:llpMemorySamples
+        } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $llpMemoryEvidenceRoot 'memory-map.json') -Encoding UTF8
+    }
+    Save-LlpMemoryMap 'cold-hidden'
 
     $llpVisibleInteractions = 0
     Assert-Equal $llpTestMonitorDevice ([string]$llpReady.monitorDevice) 'Hidden Spotlight test window was not fixed to DISPLAY1 before interaction.'
@@ -699,6 +1259,21 @@ public static class LightLaunchpadSpotlightProbeNative {
         $llpPreInteractionRect.Bottom -le [int]$llpReady.monitorBounds.bottom
     ) 'Hidden Spotlight test window escaped DISPLAY1 before interaction.'
     Assert-Equal 0 $llpVisibleInteractions 'Spotlight performed a visible interaction before DISPLAY1 containment was asserted.'
+    if ($DisplayExperienceOnly) {
+        $llpDisplayBackgroundProcess = Start-Process -FilePath $llpDisplayBackgroundExecutable -ArgumentList @('--case', '0') -WindowStyle Hidden -PassThru
+        Wait-LlpCondition {
+            $script:llpDisplayBackgroundWindow = [LightLaunchpadSpotlightProbeNative]::FindWindowForProcess([uint32]$llpDisplayBackgroundProcess.Id)
+            $script:llpDisplayBackgroundWindow -ne [IntPtr]::Zero -and [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($script:llpDisplayBackgroundWindow)
+        } 5000 'The constant DISPLAY1 background did not become visible.'
+        $llpDisplayBackgroundRect = [LightLaunchpadSpotlightProbeNative+RECT]::new()
+        Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowRect($llpDisplayBackgroundWindow, [ref]$llpDisplayBackgroundRect)) 'Could not inspect the owned background geometry.'
+        Assert-Equal ([int]$llpReady.monitorBounds.left) $llpDisplayBackgroundRect.Left 'The background escaped DISPLAY1 (left).'
+        Assert-Equal ([int]$llpReady.monitorBounds.top) $llpDisplayBackgroundRect.Top 'The background escaped DISPLAY1 (top).'
+        Assert-Equal ([int]$llpReady.monitorBounds.right) $llpDisplayBackgroundRect.Right 'The background escaped DISPLAY1 (right).'
+        Assert-Equal ([int]$llpReady.monitorBounds.bottom) $llpDisplayBackgroundRect.Bottom 'The background escaped DISPLAY1 (bottom).'
+        [void][LightLaunchpadSpotlightProbeNative]::SetForegroundWindow($llpDisplayBackgroundWindow)
+        [void][LightLaunchpadSpotlightProbeNative]::DwmFlush()
+    }
     if ($EvidenceBackgroundWindow -ne 0) {
         $llpEvidenceBackground = [IntPtr]::new([int64]$EvidenceBackgroundWindow)
         Assert-True ([LightLaunchpadSpotlightProbeNative]::IsWindow($llpEvidenceBackground)) 'The exact evidence background window disappeared before Spotlight interaction.'
@@ -712,11 +1287,42 @@ public static class LightLaunchpadSpotlightProbeNative {
         finally { if ($llpEvidenceDc -ne [IntPtr]::Zero) { [void][LightLaunchpadSpotlightProbeNative]::ReleaseDC([IntPtr]::Zero, $llpEvidenceDc) } }
         Write-Output "METRIC SpotlightEvidenceBackgroundPreInteraction pixel=$llpEvidencePrePixel"
     }
+    if ($EvidenceOnly) {
+        Assert-True ($null -ne $llpReady.PSObject.Properties['readySnapshotProtocolVersion'] -and [int]$llpReady.readySnapshotProtocolVersion -eq 1) 'This development executable lacks the acknowledged read-only snapshot protocol.'
+    }
     ++$llpVisibleInteractions
     [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
     Assert-True ([LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)) 'First Alt+D path did not show Spotlight.'
-    $script:llpMonitorReady = Get-LlpReadyState
+    if ($EvidenceOnly) {
+        Wait-LlpCondition {
+            $script:llpMonitorReady = Get-LlpReadyState -SnapshotOnly
+            return $null -ne $script:llpMonitorReady
+        } 3000 'Visible Spotlight evidence did not publish an acknowledged monitor snapshot.'
+    }
+    else { $script:llpMonitorReady = Get-LlpReadyState }
     Assert-Equal $llpTestMonitorDevice ([string]$llpMonitorReady.monitorDevice) 'Visible Spotlight test window was not fixed to DISPLAY1.'
+    $llpOffsetTargetRect = $null
+    $llpOffsetRequiredActivation = [uint64]0
+    if ($EvidenceOnly -and ($EvidenceWindowOffsetX -ne 0 -or $EvidenceWindowOffsetY -ne 0)) {
+        Assert-Equal ([uint32]$llpProcess.Id) ([LightLaunchpadSpotlightProbeNative]::WindowProcessId($llpWindow)) 'Refusing to offset a HWND not owned by the exact evidence process.'
+        $llpOffsetOriginalRect = [LightLaunchpadSpotlightProbeNative+RECT]::new()
+        Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowRect($llpWindow, [ref]$llpOffsetOriginalRect)) 'Could not inspect the owned HWND before explicit offset.'
+        $llpOffsetTargetRect = Get-LlpEvidenceWindowOffsetRect $llpOffsetOriginalRect $llpMonitorReady.monitorBounds $EvidenceWindowOffsetX $EvidenceWindowOffsetY
+        $llpOffsetActivationBefore = [uint64]$llpMonitorReady.materialRequestedActivation
+        Assert-True ([LightLaunchpadSpotlightProbeNative]::SetWindowPos($llpWindow, [IntPtr]::Zero, $llpOffsetTargetRect.left, $llpOffsetTargetRect.top, 0, 0, 0x0015)) 'Could not move the exact owned evidence HWND without resizing or changing activation/Z-order.'
+        # The compositor crop is bound to its ShowRequest, not WM_MOVE. Reuse
+        # the existing Development rebuild hook to bind the actual moved HWND.
+        if (-not $llpEvidenceSolid) { [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::new([uint64]3), [IntPtr]::Zero) }
+        else { [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero) }
+        Wait-LlpCondition {
+            $script:llpMonitorReady = Get-LlpReadyState -SnapshotOnly
+            return $null -ne $script:llpMonitorReady
+        } 3000 'Moved Spotlight evidence did not publish an acknowledged monitor snapshot.'
+        if (-not $llpEvidenceSolid) {
+            $llpOffsetRequiredActivation = [uint64]$llpMonitorReady.materialRequestedActivation
+            Assert-True ($llpOffsetRequiredActivation -gt $llpOffsetActivationBefore) 'The explicit HWND move did not request a new material activation with its actual position.'
+        }
+    }
     $llpWindowRect = [LightLaunchpadSpotlightProbeNative+RECT]::new()
     Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowRect($llpWindow, [ref]$llpWindowRect)) 'Could not inspect the visible Spotlight test window rectangle.'
     Assert-True (
@@ -725,6 +1331,10 @@ public static class LightLaunchpadSpotlightProbeNative {
         $llpWindowRect.Right -le [int]$llpMonitorReady.monitorBounds.right -and
         $llpWindowRect.Bottom -le [int]$llpMonitorReady.monitorBounds.bottom
     ) 'Visible Spotlight test window escaped the requested DISPLAY1 bounds.'
+    if ($null -ne $llpOffsetTargetRect) {
+        foreach ($llpEdge in @('left', 'top', 'right', 'bottom')) { Assert-Equal ([int]$llpOffsetTargetRect.$llpEdge) ([int]$llpWindowRect.$llpEdge) 'The evidence move changed physical size or did not reach its explicit target.' }
+        Write-Output "METRIC SpotlightEvidenceWindowOffset xPx=$EvidenceWindowOffsetX yPx=$EvidenceWindowOffsetY scope=explicit-owned-HWND-test-fixture-not-centered-layout"
+    }
     if ($EvidenceBackgroundWindow -ne 0) {
         $llpEvidenceDc = [LightLaunchpadSpotlightProbeNative]::GetDC([IntPtr]::Zero)
         try {
@@ -827,7 +1437,7 @@ public static class LightLaunchpadSpotlightProbeNative {
     $llpElement = $null
     $llpValueObject = $null
     $llpValue = $null
-    if (-not $EvidenceOnly -and -not $PerformanceOnly) {
+    if (-not $EvidenceOnly -and -not $PerformanceOnly -and -not $HiddenResourcesOnly) {
         Wait-LlpCondition {
             $script:llpElement = [System.Windows.Automation.AutomationElement]::FromHandle($llpWindow)
             $script:llpValueObject = $null
@@ -952,6 +1562,11 @@ public static class LightLaunchpadSpotlightProbeNative {
     Wait-LlpCondition {
         $script:llpMaterialReady = Get-LlpReadyState
         if ($null -eq $script:llpMaterialReady -or [uint64]$script:llpMaterialReady.materialSceneGeneration -eq 0) { return $false }
+        if ($llpEvidenceSolid) {
+            return [bool]$script:llpMaterialReady.solidSurface -and
+                [string]$script:llpMaterialReady.materialPath -eq 'solid' -and
+                [string]$script:llpMaterialReady.materialState -eq 'live'
+        }
         if ($MaterialFailure -eq 'None') {
             return [string]$script:llpMaterialReady.materialPath -eq 'high-fidelity' -and
                 [string]$script:llpMaterialReady.materialState -eq 'live' -and
@@ -966,9 +1581,279 @@ public static class LightLaunchpadSpotlightProbeNative {
         }
         return [string]$script:llpMaterialReady.materialPath -eq 'fallback' -and [string]$script:llpMaterialReady.materialState -eq 'fallback' -and [string]$script:llpMaterialReady.materialFailure -eq 'ForcedForTest'
     } 10000 'Spotlight did not commit the current activation and immutable scene before accepting input.'
+    if ($llpOffsetRequiredActivation -ne 0) { Assert-Equal $llpOffsetRequiredActivation ([uint64]$llpMaterialReady.materialCommittedActivation) 'The offset evidence did not commit its exact rebuilt activation.' }
     $llpInitialMaterialGeneration = [uint64]$llpMaterialReady.materialSceneGeneration
     $llpEvidenceRoot = if ([string]::IsNullOrWhiteSpace($EvidenceDirectory)) { $llpTempRoot } else { [System.IO.Path]::GetFullPath($EvidenceDirectory) }
     New-Item -ItemType Directory -Force -Path $llpEvidenceRoot | Out-Null
+    if ($DisplayExperienceOnly) {
+        Assert-True (((Get-Item -LiteralPath $llpEvidenceRoot -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) 'Display experience evidence root must not be a reparse point.'
+        Assert-Equal $false ($llpArguments -contains '--spotlight-ownership-probe') 'Display experience must use the normal renderer lifecycle.'
+        function Wait-LlpDisplayCondition([scriptblock]$Condition, [string]$Message) {
+            $llpDisplayDeadline = [DateTime]::UtcNow.AddMilliseconds(5000)
+            do {
+                # Hidden status callbacks do not publish ready.json themselves.
+                # The existing refresh hook is allocation-free while hidden;
+                # never send it during the visible timed pixel sequence.
+                if (-not [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)) {
+                    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+                }
+                if (& $Condition) { return }
+                Start-Sleep -Milliseconds 2
+            } while ([DateTime]::UtcNow -lt $llpDisplayDeadline)
+            if (Test-Path -LiteralPath $llpReadyPath -PathType Leaf) {
+                Copy-Item -LiteralPath $llpReadyPath -Destination (Join-Path $llpEvidenceRoot 'display-experience-failure-ready.json')
+            }
+            Write-Output ("DIAGNOSTIC SpotlightDisplayFailure '$Message' visible=" + [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow) + ' ready=' + ((Get-LlpReadyState) | ConvertTo-Json -Depth 12 -Compress))
+            throw $Message
+        }
+        function Get-LlpDisplayP95([double[]]$Samples) {
+            Assert-True ($Samples.Count -gt 0) 'A display experience percentile has no samples.'
+            $llpOrdered = @($Samples | Sort-Object)
+            return [double]$llpOrdered[[Math]::Max(0, [int][Math]::Ceiling($llpOrdered.Count * 0.95) - 1)]
+        }
+        $llpDisplaySamples = @()
+        $llpDisplayEvidence = [ordered]@{
+            schemaVersion = 1
+            executableSha256 = $llpExecutableSha256
+            buildIdentity = $llpExecutableBuildIdentity
+            rendererEvidenceMode = $false
+            monitorDevice = $llpTestMonitorDevice
+            materialFailure = $MaterialFailure
+            background = 'Owned MaterialEvidenceBackground light-flat, constant case 0'
+            hotkeyInjection = 'WM_HOTKEY to the exact isolated probe HWND, not physical global hotkey dispatch'
+            textInjection = 'Committed WM_CHAR F after actual OS foreground and UIA search focus; not an installed-IME test'
+            measurement = 'Observed integration latency includes synchronous HWND dispatch, UIA queries and ready-file polling. Normal feedback is actual renderer scene-commit acknowledgement, not a physical onscreen pixel timestamp. Fallback feedback is handler/paint completion. External DwmFlush does not fence this other process or the whole session.'
+            normalFeedbackBasis = 'Actual character scene and activation committed by the real renderer; not an onscreen pixel timestamp'
+            fallbackFeedbackBasis = 'Actual WM_CHAR handler/paint completion and exact UIA value; not a GPU or onscreen acknowledgement'
+            warmOpenCount = 30
+            samples = @()
+            closeSequence = $null
+            closePixelEvidenceStatus = 'NOT_RUN'
+        }
+        $llpDisplayEvidencePath = Join-Path $llpEvidenceRoot 'display-experience.json'
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
+        Wait-LlpDisplayCondition {
+            $llpState = Get-LlpReadyState
+            $null -ne $llpState -and -not [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow) -and [string]$llpState.materialState -eq 'hidden'
+        } 'Display experience setup did not finish the first graphics teardown.'
+        foreach ($llpDisplayOpen in 1..30) {
+            [void][LightLaunchpadSpotlightProbeNative]::SetForegroundWindow($llpDisplayBackgroundWindow)
+            $llpDisplayClock = [System.Diagnostics.Stopwatch]::StartNew()
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
+            Wait-LlpDisplayCondition {
+                [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow) -and
+                    [LightLaunchpadSpotlightProbeNative]::GetForegroundWindow() -eq $llpWindow -and $llpElement.Current.HasKeyboardFocus
+            } "Warm open $llpDisplayOpen did not give the owned HWND actual foreground and UIA search focus."
+            $llpForegroundReadyMs = $llpDisplayClock.Elapsed.TotalMilliseconds
+            Assert-Equal '' ([string]$llpValue.Current.Value) "Warm open $llpDisplayOpen retained text despite ResetSearchOnOpen."
+            # Cancel ambient composition explicitly: WM_CHAR below is a committed
+            # text integration test and cannot stand in for installed IME input.
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x010E, [UIntPtr]::Zero, [IntPtr]::Zero)
+            $llpBeforeCharacter = Get-LlpReadyState
+            $llpBeforeCharacterGeneration = [uint64]$llpBeforeCharacter.materialSceneGeneration
+            $llpFullMaterialObservedMs = $null
+            if ($MaterialFailure -eq 'None' -and [string]$llpBeforeCharacter.materialState -eq 'live' -and
+                [uint64]$llpBeforeCharacter.materialCommittedActivation -eq [uint64]$llpBeforeCharacter.materialRequestedActivation) {
+                $llpFullMaterialObservedMs = $llpDisplayClock.Elapsed.TotalMilliseconds
+            }
+            Assert-Equal $llpWindow ([LightLaunchpadSpotlightProbeNative]::GetForegroundWindow()) 'Foreground changed before committed-character dispatch.'
+            Assert-Equal $true $llpElement.Current.HasKeyboardFocus 'Search focus changed before committed-character dispatch.'
+            $llpCharacterStartedMs = $llpDisplayClock.Elapsed.TotalMilliseconds
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0102, [UIntPtr]::new([uint64][char]'F'), [IntPtr]::Zero)
+            Assert-Equal 'F' ([string]$llpValue.Current.Value) "Warm open $llpDisplayOpen did not accept exactly the first committed character."
+            $llpCharacterAcceptedMs = $llpDisplayClock.Elapsed.TotalMilliseconds
+            Wait-LlpDisplayCondition {
+                $script:llpDisplayReady = Get-LlpReadyState
+                $null -ne $script:llpDisplayReady -and [string]$script:llpDisplayReady.searchValue -eq 'F' -and
+                    [uint64]$script:llpDisplayReady.materialSceneGeneration -gt $llpBeforeCharacterGeneration
+            } "Warm open $llpDisplayOpen did not submit its actual character scene."
+            $llpCharacterGeneration = [uint64]$llpDisplayReady.materialSceneGeneration
+            if ($MaterialFailure -eq 'None') {
+                Wait-LlpDisplayCondition {
+                    $script:llpDisplayReady = Get-LlpReadyState
+                    $null -ne $script:llpDisplayReady -and [string]$script:llpDisplayReady.searchValue -eq 'F' -and
+                        [string]$script:llpDisplayReady.materialPath -eq 'high-fidelity' -and [string]$script:llpDisplayReady.materialState -eq 'live' -and
+                        [uint64]$script:llpDisplayReady.materialCommittedActivation -eq [uint64]$script:llpDisplayReady.materialRequestedActivation -and
+                        [uint64]$script:llpDisplayReady.materialPresentedSceneGeneration -ge $llpCharacterGeneration
+                } "Warm open $llpDisplayOpen did not commit the character scene in the actual high-fidelity renderer."
+                if ($null -eq $llpFullMaterialObservedMs) { $llpFullMaterialObservedMs = $llpDisplayClock.Elapsed.TotalMilliseconds }
+                Assert-Equal $true ([bool]$llpDisplayReady.materialDirectLayerTransparent) 'Opaque direct pixels overlap the committed material.'
+            }
+            else {
+                Assert-Equal 'fallback' ([string]$llpDisplayReady.materialPath) 'Forced fallback unexpectedly used a GPU material path.'
+                Assert-Equal 'ForcedForTest' ([string]$llpDisplayReady.materialFailure) 'Forced fallback lost its initialization failure identity.'
+            }
+            Assert-Equal 0 ([LightLaunchpadSpotlightProbeNative]::DwmFlush()) 'Could not synchronize actual first-character presentation.'
+            $llpCharacterFeedbackMs = $llpDisplayClock.Elapsed.TotalMilliseconds
+            $llpDisplaySamples += [pscustomobject]@{
+                index = $llpDisplayOpen
+                foregroundAndSearchFocusMs = [Math]::Round($llpForegroundReadyMs, 3)
+                firstCharacterDispatchedMs = [Math]::Round($llpCharacterStartedMs, 3)
+                firstCharacterAcceptedMs = [Math]::Round($llpCharacterAcceptedMs, 3)
+                firstCharacterHandlerAndUiaMs = [Math]::Round($llpCharacterAcceptedMs - $llpCharacterStartedMs, 3)
+                firstCharacterFeedbackMs = [Math]::Round($llpCharacterFeedbackMs - $llpCharacterStartedMs, 3)
+                hotkeyToCharacterFeedbackMs = [Math]::Round($llpCharacterFeedbackMs, 3)
+                hotkeyToFullMaterialObservedMs = $(if ($null -ne $llpFullMaterialObservedMs) { [Math]::Round($llpFullMaterialObservedMs, 3) } else { $null })
+                exactSearchValue = [string]$llpValue.Current.Value
+                foregroundWindow = [uint64]$llpWindow.ToInt64()
+                uiaSearchFocused = [bool]$llpElement.Current.HasKeyboardFocus
+                characterSceneGeneration = $llpCharacterGeneration
+                committedActivation = [uint64]$llpDisplayReady.materialCommittedActivation
+                presentedSceneGeneration = [uint64]$llpDisplayReady.materialPresentedSceneGeneration
+                lastOpenTiming = $(if ($null -ne $llpDisplayReady.PSObject.Properties['lastOpenTiming']) { $llpDisplayReady.lastOpenTiming } else { $null })
+            }
+            $llpDisplayEvidence.samples = $llpDisplaySamples
+            $llpDisplayEvidence | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $llpDisplayEvidencePath -Encoding UTF8
+            if ($llpDisplayOpen -lt 30) {
+                [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
+                Wait-LlpDisplayCondition {
+                    $llpState = Get-LlpReadyState
+                    $null -ne $llpState -and -not [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow) -and [string]$llpState.materialState -eq 'hidden'
+                } "Warm close $llpDisplayOpen did not complete the normal hidden teardown."
+            }
+        }
+        $llpDisplayEvidence.firstCharacterAcceptedP95Ms = [Math]::Round((Get-LlpDisplayP95 @($llpDisplaySamples | ForEach-Object { [double]$_.firstCharacterAcceptedMs })), 3)
+        $llpDisplayEvidence.firstCharacterFeedbackP95Ms = [Math]::Round((Get-LlpDisplayP95 @($llpDisplaySamples | ForEach-Object { [double]$_.firstCharacterFeedbackMs })), 3)
+        $llpDisplayEvidence.hotkeyToCharacterFeedbackP95Ms = [Math]::Round((Get-LlpDisplayP95 @($llpDisplaySamples | ForEach-Object { [double]$_.hotkeyToCharacterFeedbackMs })), 3)
+        # Finish normal opening/focus motion before measuring a real close. Do
+        # not refresh 0x804B during sampling: that would submit extra scenes.
+        Start-Sleep -Milliseconds 250
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+        $llpFadeReady = Get-LlpReadyState
+        Assert-Equal $false ([bool]$llpFadeReady.motionActive) 'Close fade baseline retained opening/focus motion.'
+        if ($MaterialFailure -eq 'None') {
+            Assert-Equal 'high-fidelity' ([string]$llpFadeReady.materialPath) 'Close fade must exercise actual high-fidelity composition.'
+            Assert-Equal 'live' ([string]$llpFadeReady.materialState) 'Close fade must not use frozen evidence.'
+            Assert-Equal $true ([bool]$llpFadeReady.materialDirectLayerTransparent) 'Close fade retained opaque direct fallback pixels.'
+        }
+        Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowRect($llpWindow, [ref]$llpWindowRect)) 'Close fade window geometry disappeared.'
+        $llpRoiX = $llpWindowRect.Left + [int](($llpWindowRect.Right - $llpWindowRect.Left) * 0.75)
+        $llpRoiY = $llpWindowRect.Top + [int](($llpWindowRect.Bottom - $llpWindowRect.Top) * 0.75)
+        $llpBackgroundIdentity = [LightLaunchpadSpotlightProbeNative]::SendMessage($llpDisplayBackgroundWindow, 0x804A, [UIntPtr]::Zero, [IntPtr]::Zero)
+        $llpSequence = [LightLaunchpadDisplayExperienceProbe]::CaptureClose($llpWindow, [uint32]$llpProcess.Id, $llpRoiX, $llpRoiY, 64, 64, $llpEvidenceRoot)
+        $llpDisplayEvidence.closeSequence = $llpSequence
+        $llpDisplayEvidence.closeRoi = [ordered]@{ x = $llpRoiX; y = $llpRoiY; width = 64; height = 64 }
+        Assert-Equal $llpBackgroundIdentity ([LightLaunchpadSpotlightProbeNative]::SendMessage($llpDisplayBackgroundWindow, 0x804A, [UIntPtr]::Zero, [IntPtr]::Zero)) 'The controlled background advanced during close sampling.'
+        if ($MaterialFailure -eq 'None' -and $llpSequence.SamplingDisplayAffinity -eq 0x11 -and $llpSequence.OpenToHiddenPixelDistance -lt 5.0) {
+            $llpDisplayEvidence.closePixelEvidenceStatus = 'INCONCLUSIVE_CAPTURE_EXCLUDED'
+            $llpDisplayEvidence.closePixelEvidenceLimitation = 'The actual Live HWND used WDA_EXCLUDEFROMCAPTURE and external BitBlt had insufficient visible-to-hidden contrast. GPU opacity pixels are not verified; capture exclusion was not disabled.'
+            Write-Output 'INCONCLUSIVE SpotlightFlow_HighFidelityClosePixels: actual WDA_EXCLUDEFROMCAPTURE excludes observable screen pixels; this is not a pixel PASS.'
+        }
+        else {
+            $llpDisplayEvidence.closePixelEvidenceStatus = 'FAIL'
+            $llpDisplayEvidence | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $llpDisplayEvidencePath -Encoding UTF8
+            Assert-True ($llpSequence.OpenToHiddenPixelDistance -ge 5.0) 'Close fade ROI lacks visible-to-hidden pixel contrast; it cannot prove opacity.'
+            Assert-True ($llpSequence.IntermediateVisibleFrames -ge 2 -and $llpSequence.IntermediateRange -ge 0.15) 'Real composed pixels did not show multiple distinct intermediate opacity frames before hide.'
+            $llpDisplayEvidence.closePixelEvidenceStatus = 'PASS'
+        }
+        $llpDisplayEvidence | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $llpDisplayEvidencePath -Encoding UTF8
+        Wait-LlpDisplayCondition {
+            $llpState = Get-LlpReadyState
+            $null -ne $llpState -and [string]$llpState.materialState -eq 'hidden'
+        } 'Close fade did not release its normal renderer resources.'
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+        if (-not $llpProcess.WaitForExit(10000)) { throw 'Display experience probe did not exit.' }
+        Assert-Equal 0 $llpProcess.ExitCode 'Display experience probe exit code mismatch.'
+        Write-Output "METRIC SpotlightDisplayExperience failure=$MaterialFailure characterAcceptedP95Ms=$($llpDisplayEvidence.firstCharacterAcceptedP95Ms) characterFeedbackP95Ms=$($llpDisplayEvidence.firstCharacterFeedbackP95Ms) hotkeyToFeedbackP95Ms=$($llpDisplayEvidence.hotkeyToCharacterFeedbackP95Ms) intermediateCloseFrames=$($llpSequence.IntermediateVisibleFrames) closeContrast=$($llpSequence.OpenToHiddenPixelDistance)"
+        Write-Output "PASS SpotlightFlow_DisplayExperience_FirstCommittedCharacter materialFailure=$MaterialFailure"
+        if ($llpDisplayEvidence.closePixelEvidenceStatus -eq 'PASS') {
+            Write-Output "PASS SpotlightFlow_DisplayExperience_RealCloseFade materialFailure=$MaterialFailure"
+        }
+        return
+    }
+    if ($HiddenResourcesOnly) {
+        $llpResourceRootItem = Get-Item -LiteralPath $llpEvidenceRoot -Force
+        Assert-True (($llpResourceRootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) 'Hidden resource evidence root must not be a reparse point.'
+        $llpResourceSamples = @()
+        function Save-LlpResourceSample([string]$Stage) {
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+            $llpState = Get-LlpReadyState
+            Assert-True ($null -ne $llpState) 'Resource ownership snapshot is missing.'
+            foreach ($llpField in @('directRendererResident', 'spotlightLayerResident', 'spotlightBackdropResident', 'residentIconCount', 'pendingIconCount', 'hiddenIconResults')) {
+                Assert-True ($null -ne $llpState.PSObject.Properties[$llpField]) "Resource ownership field '$llpField' is missing."
+            }
+            $llpProcess.Refresh()
+            $script:llpResourceSamples += [pscustomobject]@{
+                stage = $Stage
+                privateBytes = [uint64]([LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)[0])
+                threadCount = $llpProcess.Threads.Count
+                handleCount = $llpProcess.HandleCount
+                gdiObjectCount = [LightLaunchpadSpotlightProbeNative]::GetGuiResources($llpProcess.Handle, 0)
+                userObjectCount = [LightLaunchpadSpotlightProbeNative]::GetGuiResources($llpProcess.Handle, 1)
+                state = $llpState
+            }
+            [ordered]@{
+                executableSha256 = $llpExecutableSha256
+                buildIdentity = $llpExecutableBuildIdentity
+                rendererEvidenceMode = ($llpArguments -contains '--spotlight-ownership-probe')
+                materialFailure = $MaterialFailure
+                coldHiddenPrivateBytes = $llpColdHiddenPrivateBytes
+                samples = $script:llpResourceSamples
+            } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'hidden-resources.json') -Encoding UTF8
+            Save-LlpMemoryMap $Stage
+            return $llpState
+        }
+        [void](Save-LlpResourceSample 'visible')
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::new([uint64]6), [IntPtr]::Zero)
+        $llpPendingIcons = Save-LlpResourceSample 'visible-pending-icons'
+        Assert-True ([int]$llpPendingIcons.pendingIconCount -gt 0) 'The real Shell broker did not have icons pending before hide.'
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
+        Wait-LlpCondition {
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+            $llpState = Get-LlpReadyState
+            -not [bool]$llpState.windowVisible -and [string]$llpState.materialState -eq 'hidden'
+        } 5000 'Resource regression did not finish hiding.'
+        if ($MemoryMap) { $script:llpFirstHideClock = [System.Diagnostics.Stopwatch]::StartNew() }
+        [void](Save-LlpResourceSample 'hidden')
+        # A queued paint is legal while hidden. It must validate the update region
+        # without recreating the just-released DIBs, text renderer or icon requests.
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x000F, [UIntPtr]::Zero, [IntPtr]::Zero)
+        $llpAfterPaint = Save-LlpResourceSample 'hidden-after-paint'
+        Assert-Equal $false ([bool]$llpAfterPaint.directRendererResident) 'Hidden WM_PAINT recreated the direct renderer.'
+        Assert-Equal $false ([bool]$llpAfterPaint.spotlightLayerResident) 'Hidden WM_PAINT recreated the Spotlight DIB layer.'
+        Assert-Equal $false ([bool]$llpAfterPaint.spotlightBackdropResident) 'Hidden WM_PAINT retained the captured desktop.'
+        Assert-Equal 0 ([int]$llpAfterPaint.residentIconCount) 'Hidden WM_PAINT retained late resident icons.'
+        Start-Sleep -Milliseconds 2000
+        $llpHiddenIdle = Save-LlpResourceSample 'hidden-after-idle'
+        Assert-True ([uint64]$llpHiddenIdle.hiddenIconResults -ge ([uint64]$llpPendingIcons.hiddenIconResults + [uint64]$llpPendingIcons.pendingIconCount)) 'The real Shell icon completions did not cross the hide boundary.'
+        Assert-Equal $false ([bool]$llpHiddenIdle.directRendererResident) 'Hidden idle messages recreated the direct renderer.'
+        Assert-Equal $false ([bool]$llpHiddenIdle.spotlightLayerResident) 'Hidden idle messages recreated the Spotlight DIB layer.'
+        Assert-Equal 0 ([int]$llpHiddenIdle.residentIconCount) 'Late icon completions retained icons while hidden.'
+        Assert-Equal 0 ([int]$llpHiddenIdle.pendingIconCount) 'Hidden icon completions left requests pending.'
+        if ($MemoryMap) {
+            foreach ($llpIdleSeconds in @(4, 6, 8, 10, 20, 30)) {
+                $llpIdleWait = [int][Math]::Max(0, $llpIdleSeconds * 1000 - $script:llpFirstHideClock.Elapsed.TotalMilliseconds)
+                if ($llpIdleWait -gt 0) { Start-Sleep -Milliseconds $llpIdleWait }
+                [void](Save-LlpResourceSample "hidden-after-$($llpIdleSeconds)s")
+            }
+        }
+        # Verify pre-show drawing and the full visible path still work on reopen.
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
+        Wait-LlpCondition {
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+            $llpState = Get-LlpReadyState
+            [bool]$llpState.windowVisible -and $(if ($MaterialFailure -eq 'None') {
+                [string]$llpState.materialState -eq 'live' -and [uint64]$llpState.materialCommittedActivation -eq [uint64]$llpState.materialRequestedActivation -and
+                    [uint64]$llpState.materialPresentedSceneGeneration -ge [uint64]$llpState.materialRequestedSceneGeneration
+            } else { [string]$llpState.materialState -eq 'fallback' })
+        } 10000 'Hidden resource fix broke the visible material path on reopen.'
+        [void](Save-LlpResourceSample 'reopened')
+        if ($MemoryMap) {
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
+            Wait-LlpCondition {
+                [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+                $llpState = Get-LlpReadyState
+                -not [bool]$llpState.windowVisible -and [string]$llpState.materialState -eq 'hidden'
+            } 5000 'Memory diagnostic did not finish the second hide.'
+            Start-Sleep -Milliseconds 2000
+            [void](Save-LlpResourceSample 'hidden-after-reopen-idle')
+        }
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+        if (-not $llpProcess.WaitForExit(10000)) { throw 'Hidden resource regression did not exit.' }
+        Assert-Equal 0 $llpProcess.ExitCode 'Hidden resource regression exit code mismatch.'
+        Write-Output "PASS SpotlightFlow_HiddenPaintAndLateCompletionStayReleased materialFailure=$MaterialFailure"
+        return
+    }
     if ($PerformanceOnly) {
         $llpPerformanceRootItem = Get-Item -LiteralPath $llpEvidenceRoot -Force
         Assert-True (($llpPerformanceRootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) 'Performance evidence root must not be a reparse point.'
@@ -981,12 +1866,49 @@ public static class LightLaunchpadSpotlightProbeNative {
             $llpCpuSeconds = [double](($After[2] - $Before[2]) + ($After[3] - $Before[3])) / 10000000.0
             return $llpCpuSeconds / [Math]::Max(0.001, $ElapsedSeconds) * 100.0 / [Math]::Max(1, [Environment]::ProcessorCount)
         }
+        function Save-LlpPerformanceFailure([string]$Message, [int]$TimeoutMilliseconds) {
+            # Failure observation only: no input, refresh message, retry, or
+            # sampler shutdown is permitted here.
+            $llpFailureReady = Get-LlpReadyState
+            $llpFailureForeground = [LightLaunchpadSpotlightProbeNative]::GetForegroundWindow()
+            $llpFailureVisible = [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)
+            $llpFailureSampler = if ($llpVisibleMemorySampler) {
+                [ordered]@{
+                    observedSampleCount = [uint32]$llpVisibleMemorySampler.SampleCount
+                    observedPrivatePeakBytes = [uint64]$llpVisibleMemorySampler.PeakPrivateBytes
+                    source = 'best-effort reads from the still-running exact-HWND sampler; not a joined final sample or passing performance result'
+                }
+            } else { $null }
+            Write-Output "DIAGNOSTIC SpotlightPerformanceTimeout message='$Message' actualForegroundHwnd=$llpFailureForeground actualVisible=$llpFailureVisible readyVisible=$([bool]$llpFailureReady.windowVisible) motionActive=$([bool]$llpFailureReady.motionActive) motionTargetVisible=$([bool]$llpFailureReady.motionTargetVisible) motionOpacity=$([double]$llpFailureReady.motionOpacity) query='$([string]$llpFailureReady.searchValue)' focus=$([string]$llpFailureReady.focus) path=$([string]$llpFailureReady.materialPath) state=$([string]$llpFailureReady.materialState) scene=$([uint64]$llpFailureReady.materialSceneGeneration) presentedScene=$([uint64]$llpFailureReady.materialPresentedSceneGeneration) presentedFrames=$([uint64]$llpFailureReady.materialPresentedFrames)"
+            foreach ($llpFailureName in @('performance-failure-ready.json', 'performance-failure.json')) {
+                $llpFailurePath = Join-Path $llpEvidenceRoot $llpFailureName
+                if (Test-Path -LiteralPath $llpFailurePath) {
+                    $llpFailureItem = Get-Item -LiteralPath $llpFailurePath -Force
+                    Assert-True (-not $llpFailureItem.PSIsContainer -and ($llpFailureItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'Performance failure diagnostic target must be an ordinary file.'
+                }
+            }
+            $llpFailureReady | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'performance-failure-ready.json') -Encoding UTF8
+            [ordered]@{
+                kind = 'performance-timeout-diagnostic-only'; passed = $false
+                observedAtUtc = [DateTime]::UtcNow.ToString('o'); message = $Message; timeoutMilliseconds = $TimeoutMilliseconds
+                nativeUiPid = $llpProcess.Id; executableSha256 = $llpExecutableSha256; buildIdentity = $llpExecutableBuildIdentity
+                windowHwnd = $llpWindow.ToInt64(); actualForegroundHwnd = $llpFailureForeground.ToInt64(); actualWindowVisible = $llpFailureVisible
+                motionActive = [bool]$llpFailureReady.motionActive; motionTargetVisible = [bool]$llpFailureReady.motionTargetVisible; motionOpacity = [double]$llpFailureReady.motionOpacity
+                query = [string]$llpFailureReady.searchValue; focus = [string]$llpFailureReady.focus
+                materialPath = [string]$llpFailureReady.materialPath; materialState = [string]$llpFailureReady.materialState
+                sceneGeneration = [uint64]$llpFailureReady.materialSceneGeneration; presentedSceneGeneration = [uint64]$llpFailureReady.materialPresentedSceneGeneration; presentedFrames = [uint64]$llpFailureReady.materialPresentedFrames
+                ongoingVisibleMemorySampling = $llpFailureSampler
+                readySnapshot = 'performance-failure-ready.json'
+            } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'performance-failure.json') -Encoding UTF8
+        }
         function Wait-LlpPerformanceCondition([scriptblock]$Condition, [int]$TimeoutMilliseconds, [string]$Message) {
             $llpDeadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
             do {
                 if (& $Condition) { return }
                 Start-Sleep -Milliseconds 2
             } while ([DateTime]::UtcNow -lt $llpDeadline)
+            try { Save-LlpPerformanceFailure $Message $TimeoutMilliseconds }
+            catch { Write-Warning "Could not retain the performance timeout diagnostic: $($_.Exception.Message)" }
             throw $Message
         }
 
@@ -1007,9 +1929,25 @@ public static class LightLaunchpadSpotlightProbeNative {
         }
         $llpVisiblePerformanceBefore = [LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)
         $llpInitialHiddenPrivateBytes = [uint64]$llpVisiblePerformanceBefore[0]
+        $llpHiddenTimeline = @()
+        $llpHiddenTimer = [Diagnostics.Stopwatch]::StartNew()
+        foreach ($llpSampleAtMs in @(0, 250, 2000)) {
+            $llpRemainingMs = $llpSampleAtMs - [int]$llpHiddenTimer.Elapsed.TotalMilliseconds
+            if ($llpRemainingMs -gt 0) { Start-Sleep -Milliseconds $llpRemainingMs }
+            $llpProcess.Refresh()
+            $llpHiddenTimeline += [pscustomobject]@{
+                elapsedMilliseconds = [Math]::Round($llpHiddenTimer.Elapsed.TotalMilliseconds, 3)
+                privateBytes = [uint64]([LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)[0])
+                threadCount = $llpProcess.Threads.Count
+            }
+        }
         $llpWarmHiddenPrivateBytes = @($llpInitialHiddenPrivateBytes)
-        $llpVisibleStarted = [DateTime]::UtcNow
         $llpWarmOpenElapsed = @()
+        $llpWarmOpenTimings = @()
+        $llpVisibleMemorySampler = [LightLaunchpadSpotlightProbeNative+VisibleMemorySampler]::new($llpProcess.Handle, $llpWindow)
+        # Pair CPU numerator and denominator after the initial hidden timeline.
+        $llpVisiblePerformanceBefore = [LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)
+        $llpWorkloadTimer = [Diagnostics.Stopwatch]::StartNew()
         foreach ($llpWarmOpen in 1..30) {
             $llpWarmPresentedBefore = [uint64]$llpPerformanceReady.materialPresentedSceneGeneration
             $llpWarmTimer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1033,6 +1971,9 @@ public static class LightLaunchpadSpotlightProbeNative {
             }
             $llpWarmTimer.Stop()
             $llpWarmOpenElapsed += [double]$llpWarmTimer.Elapsed.TotalMilliseconds
+            if ($null -ne $llpPerformanceReady.PSObject.Properties['lastOpenTiming']) {
+                $llpWarmOpenTimings += $llpPerformanceReady.lastOpenTiming
+            }
             if ($llpWarmOpen -lt 30) {
                 [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
                 try {
@@ -1111,7 +2052,10 @@ public static class LightLaunchpadSpotlightProbeNative {
         }
         $llpFocusP95 = Get-LlpP95 $llpFocusFeedbackSamples
         $llpVisiblePerformanceAfter = [LightLaunchpadSpotlightProbeNative]::GetProcessPerformance($llpProcess.Handle)
-        $llpVisibleElapsed = ([DateTime]::UtcNow - $llpVisibleStarted).TotalSeconds
+        $llpWorkloadTimer.Stop()
+        $llpVisibleMemorySampler.Dispose()
+        Assert-True ($llpVisibleMemorySampler.SampleCount -gt 0) 'The visible Private Bytes sampler did not observe the workload.'
+        $llpVisibleElapsed = $llpWorkloadTimer.Elapsed.TotalSeconds
         $llpVisibleCpuPercent = Get-LlpCpuPercent $llpVisiblePerformanceBefore $llpVisiblePerformanceAfter $llpVisibleElapsed
 
         [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0312, [UIntPtr]::new([uint64]0x4C55), [IntPtr]::Zero)
@@ -1147,12 +2091,14 @@ public static class LightLaunchpadSpotlightProbeNative {
         $llpPerformanceEvidence = [ordered]@{
             schemaVersion = 1
             executableSha256 = $llpExecutableSha256
-            buildIdentity = 'development:spotlightflowtest'
+            buildIdentity = $llpExecutableBuildIdentity
+            rendererEvidenceMode = ($llpArguments -contains '--spotlight-ownership-probe')
             hotkeyInjection = 'WM_HOTKEY to isolated probe HWND'
             monitorDevice = [string]$llpPerformanceReady.monitorDevice
             effectiveDpi = [int]$llpPerformanceReady.effectiveDpi
             warmOpenCount = 30
             warmOpenObservedP95Ms = [Math]::Round((Get-LlpP95 $llpWarmOpenElapsed), 3)
+            warmOpenTimings = $llpWarmOpenTimings
             hotkeyToInputReadyP95Ms = [Math]::Round($llpHotkeyP95, 3)
             interactionFrameCount = 600
             interactionPattern = 'tab-focus-cycle'
@@ -1169,12 +2115,27 @@ public static class LightLaunchpadSpotlightProbeNative {
             hiddenPrivateBytes = [uint64]$llpHiddenPerformanceAfter[0]
             coldHiddenPrivateBytes = $llpColdHiddenPrivateBytes
             initialHiddenPrivateBytes = $llpInitialHiddenPrivateBytes
+            initialHiddenTimeline = $llpHiddenTimeline
             hiddenPrivateGateBasis = 'growth after first complete graphics teardown'
             hiddenPrivateGrowthBytes = $llpHiddenPrivateGrowthBytes
             warmHiddenPrivateBytes = $llpWarmHiddenPrivateBytes
             warmHiddenPrivateMaxBytes = [uint64](($llpWarmHiddenPrivateBytes | Measure-Object -Maximum).Maximum)
+            workloadCpuPercent = [Math]::Round($llpVisibleCpuPercent, 4)
+            workloadElapsedSeconds = [Math]::Round($llpVisibleElapsed, 6)
+            workloadCpuScope = '30 warm opens and hides, 600 interaction frames, 20 focus changes; excludes initial hidden timeline and final hidden observation'
             visibleCpuPercent = [Math]::Round($llpVisibleCpuPercent, 4)
+            visibleCpuPercentMeasurement = 'compatibility alias of workloadCpuPercent, not visible-only CPU'
             visiblePrivateBytes = [uint64]$llpVisiblePerformanceAfter[0]
+            visibleSampledPrivatePeakBytes = [uint64]$llpVisibleMemorySampler.PeakPrivateBytes
+            visiblePrivateSampling = [ordered]@{
+                source = 'test-host thread: exact-process GetProcessMemoryInfo while exact HWND IsWindowVisible'
+                requestedIntervalMilliseconds = [LightLaunchpadSpotlightProbeNative+VisibleMemorySampler]::RequestedIntervalMs
+                sampleCount = [uint32]$llpVisibleMemorySampler.SampleCount
+                minimumVisibleSampleGapMilliseconds = [Math]::Round($llpVisibleMemorySampler.MinimumVisibleSampleGapMs, 3)
+                maximumVisibleSampleGapMilliseconds = [Math]::Round($llpVisibleMemorySampler.MaximumVisibleSampleGapMs, 3)
+                coverage = '30 warm opens, 600 interaction frames, 20 focus changes; stopped and joined before hidden CPU observation'
+                limitation = 'highest observed visible Private Bytes, not a continuous maximum; visible-sample gaps include intentionally hidden intervals'
+            }
             visibleWorkingSetBytes = [uint64]$llpVisiblePerformanceAfter[1]
             adapter = [string]$llpPerformanceReady.materialAdapter
             output = [string]$llpPerformanceReady.materialOutput
@@ -1187,6 +2148,7 @@ public static class LightLaunchpadSpotlightProbeNative {
         $llpPerformancePath = Join-Path $llpEvidenceRoot 'performance.json'
         $llpPerformanceEvidence | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $llpPerformancePath -Encoding UTF8
         Write-Output "METRIC SpotlightPerformance hotkeyP95Ms=$([double]$llpPerformanceEvidence.hotkeyToInputReadyP95Ms) frameP95Ms=$([double]$llpPerformanceEvidence.interactionFrameP95Ms) focusP95Ms=$([double]$llpPerformanceEvidence.focusFeedbackP95Ms) hiddenCpuPercent=$([double]$llpPerformanceEvidence.hiddenCpuPercent) hiddenPrivateBytes=$([uint64]$llpPerformanceEvidence.hiddenPrivateBytes) hiddenPrivateGrowthBytes=$([uint64]$llpPerformanceEvidence.hiddenPrivateGrowthBytes)"
+        if ($PostWorkloadMemoryTimeline) { Save-LlpPostWorkloadMemoryTimeline }
         [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
         if (-not $llpProcess.WaitForExit(10000)) { throw 'Performance probe did not exit.' }
         Assert-Equal 0 $llpProcess.ExitCode 'Performance probe exit code mismatch.'
@@ -1195,51 +2157,321 @@ public static class LightLaunchpadSpotlightProbeNative {
     }
     if ($EvidenceOnly) {
         $llpInitialScreenPath = Join-Path $llpEvidenceRoot '00-live-ownership.png'
-        if ($EvidenceBackgroundWindow -ne 0) {
-            $llpEvidenceQueryGeneration = [uint64]$llpMaterialReady.materialSceneGeneration
-            Send-LlpText $llpWindow 'Flow'
+        function Write-LlpEvidenceBarrierFailure([uint64]$FinalSceneTarget, [string]$Phase = 'presentation') {
+            $llpFailureReady = Get-LlpReadyState
+            Write-Output ("DIAGNOSTIC SpotlightEvidenceBarrier phase=$Phase finalSceneTarget=$FinalSceneTarget ready=" + (($llpFailureReady | Select-Object materialSceneGeneration, materialPresentedSceneGeneration, materialPresentedFrames, materialState, motionActive, motionOpacity) | ConvertTo-Json -Compress))
+            if ($null -ne $llpFailureReady) {
+                $llpFailureReady | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'evidence-failure-ready.json') -Encoding UTF8
+            }
+            [ordered]@{
+                phase = $Phase
+                finalSceneTarget = $FinalSceneTarget
+                actualVisible = [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)
+                actualForegroundHwnd = [LightLaunchpadSpotlightProbeNative]::GetForegroundWindow().ToInt64()
+                observedUtc = [DateTime]::UtcNow.ToString('o')
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'evidence-failure-context.json') -Encoding UTF8
+        }
+        if ($EvidenceDpi -ne 0) { Assert-Equal $EvidenceDpi ([int]$llpMaterialReady.effectiveDpi) 'Evidence DPI override did not reach the actual window layout.' }
+        Assert-Equal ($EvidencePolicy -eq 'reduced-motion') ([bool]$llpMaterialReady.reducedMotion) 'Evidence reduced-motion policy mismatch.'
+        Assert-Equal $llpEvidenceSolid ([bool]$llpMaterialReady.solidSurface) 'Evidence solid-surface policy mismatch.'
+        Assert-Equal ($EvidencePolicy -eq 'high-contrast') ([bool]$llpMaterialReady.highContrast) 'Evidence high-contrast policy mismatch.'
+        Wait-LlpCondition {
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+            $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+            if ($null -eq $script:llpMaterialReady) { return $false }
+            return -not [bool]$script:llpMaterialReady.motionActive -and [double]$script:llpMaterialReady.motionOpacity -ge 0.999
+        } 5000 'Evidence capture did not reach a fully visible, settled opening.'
+        # The same actual fixture input is required on controlled and real
+        # desktops; the optional background HWND owns only backdrop control.
+        $llpEvidenceQueryGeneration = [uint64]$llpMaterialReady.materialSceneGeneration
+        Send-LlpText $llpWindow 'Flow'
+        Wait-LlpCondition {
+            $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+            if ($null -eq $script:llpMaterialReady) { return $false }
+            return [string]$script:llpMaterialReady.searchValue -eq 'Flow' -and
+                [uint64]$script:llpMaterialReady.materialSceneGeneration -gt $llpEvidenceQueryGeneration -and
+                ($llpEvidenceSolid -or [string]$script:llpMaterialReady.materialPath -eq 'high-fidelity') -and
+                [string]$script:llpMaterialReady.materialState -eq 'live' -and
+                ($llpEvidenceSolid -or [uint64]$script:llpMaterialReady.materialPresentedSceneGeneration -ge [uint64]$script:llpMaterialReady.materialSceneGeneration)
+        } 5000 'Material evidence did not present the exact Flow query.'
+        $llpEvidenceFocusGeneration = [uint64]$llpMaterialReady.materialSceneGeneration
+        Send-LlpKey $llpWindow 0x28
+        Wait-LlpCondition {
+            $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+            if ($null -eq $script:llpMaterialReady) { return $false }
+            return [string]$script:llpMaterialReady.focus -eq 'results' -and
+                [uint64]$script:llpMaterialReady.materialSceneGeneration -gt $llpEvidenceFocusGeneration -and
+                ($llpEvidenceSolid -or [string]$script:llpMaterialReady.materialPath -eq 'high-fidelity') -and
+                [string]$script:llpMaterialReady.materialState -eq 'live' -and
+                ($llpEvidenceSolid -or [uint64]$script:llpMaterialReady.materialPresentedSceneGeneration -ge [uint64]$script:llpMaterialReady.materialSceneGeneration)
+        } 5000 'Material evidence did not present the exact focused-result state.'
+        if ($EvidenceFocusTarget -eq 'auxiliary') {
+            $llpEvidenceAuxiliaryGeneration = [uint64]$llpMaterialReady.materialSceneGeneration
+            Send-LlpKey $llpWindow 0x09
             Wait-LlpCondition {
-                $script:llpMaterialReady = Get-LlpReadyState
-                return [string]$script:llpMaterialReady.searchValue -eq 'Flow' -and
-                    [uint64]$script:llpMaterialReady.materialSceneGeneration -gt $llpEvidenceQueryGeneration -and
+                $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                if ($null -eq $script:llpMaterialReady) { return $false }
+                return [string]$script:llpMaterialReady.focus -eq 'auxiliary' -and
+                    [uint64]$script:llpMaterialReady.materialSceneGeneration -gt $llpEvidenceAuxiliaryGeneration -and
                     [string]$script:llpMaterialReady.materialPath -eq 'high-fidelity' -and
                     [string]$script:llpMaterialReady.materialState -eq 'live' -and
-                    [uint64]$script:llpMaterialReady.materialPresentedSceneGeneration -ge [uint64]$script:llpMaterialReady.materialSceneGeneration
-            } 5000 'Controlled material evidence did not present the exact Flow query.'
-            $llpEvidenceFocusGeneration = [uint64]$llpMaterialReady.materialSceneGeneration
-            Send-LlpKey $llpWindow 0x28
+                    [bool]$script:llpMaterialReady.materialAuxiliaryRendered -and
+                    [bool]$script:llpMaterialReady.materialAuxiliaryFocused -and
+                    [uint64]$script:llpMaterialReady.materialAuxiliarySceneGeneration -eq [uint64]$script:llpMaterialReady.materialSceneGeneration -and
+                    [uint64]$script:llpMaterialReady.materialPresentedSceneGeneration -eq [uint64]$script:llpMaterialReady.materialSceneGeneration
+            } 5000 'Actual Tab input did not commit auxiliary focus without a focused result.'
+        }
+        Assert-LlpEvidenceFocusState $llpMaterialReady $EvidenceFocusTarget
+        Write-Output "METRIC SpotlightEvidenceState query='$([string]$llpMaterialReady.searchValue)' focus=$([string]$llpMaterialReady.focus) filtered=$([int]$llpMaterialReady.filteredCount) scene=$([uint64]$llpMaterialReady.materialSceneGeneration)"
+        if (-not $llpEvidenceSolid) {
+            Assert-Equal 1 ([int]$llpMaterialReady.materialDirectLayerHitMaskAlpha) 'High-fidelity composition must preserve its minimal real-input underlay, not an all-zero layered bitmap.'
+            foreach ($llpHitRegionName in @('search', 'result', 'auxiliary')) {
+                $llpHitRegion = if ($llpHitRegionName -eq 'result') { $llpMaterialReady.firstHit } else { $llpMaterialReady.scene.$llpHitRegionName }
+                Assert-True ($null -ne $llpHitRegion) "Actual $llpHitRegionName hit geometry is absent."
+                $llpHitScreenX = [int]$llpWindowRect.Left + [int][Math]::Floor(([double]$llpHitRegion.left + [double]$llpHitRegion.right) / 2)
+                $llpHitScreenY = [int]$llpWindowRect.Top + [int][Math]::Floor(([double]$llpHitRegion.top + [double]$llpHitRegion.bottom) / 2)
+                $llpRegionOwner = [LightLaunchpadSpotlightProbeNative]::PointOwners($llpHitScreenX, $llpHitScreenY)
+                Write-Output "METRIC SpotlightEvidenceInputHit region=$llpHitRegionName point=$llpHitScreenX,$llpHitScreenY rootHwnd=$($llpRegionOwner.rootHwnd) rootPid=$($llpRegionOwner.rootOwner.pid)"
+                Assert-Equal ($llpWindow.ToInt64()) ([long]$llpRegionOwner.rootHwnd) "Actual $llpHitRegionName input passes through the visible glass."
+                Assert-Equal ([uint32]$llpProcess.Id) ([uint32]$llpRegionOwner.rootOwner.pid) "Actual $llpHitRegionName input belongs to a different process."
+            }
+            if ($EvidenceBackgroundWindow -ne 0) {
+                foreach ($llpOutsideHitPoint in @(
+                    @([int]$llpWindowRect.Left, [int]$llpWindowRect.Top),
+                    @(([int]$llpWindowRect.Right - 1), [int]$llpWindowRect.Top),
+                    @([int]$llpWindowRect.Left, ([int]$llpWindowRect.Bottom - 1)),
+                    @(([int]$llpWindowRect.Right - 1), ([int]$llpWindowRect.Bottom - 1)))) {
+                    $llpOutsideOwner = [LightLaunchpadSpotlightProbeNative]::PointOwners($llpOutsideHitPoint[0], $llpOutsideHitPoint[1])
+                    Write-Output "METRIC SpotlightEvidenceOutsideHit point=$($llpOutsideHitPoint[0]),$($llpOutsideHitPoint[1]) rootHwnd=$($llpOutsideOwner.rootHwnd)"
+                    Assert-Equal ([long]$EvidenceBackgroundWindow) ([long]$llpOutsideOwner.rootHwnd) 'The transparent rounded corner no longer passes through to the exact owned background.'
+                }
+            }
+        }
+        if ($EvidenceInteraction -ne 'neutral') {
+            $llpLightFramesBefore = [uint64]$llpMaterialReady.materialPresentedFrames
+            $llpLightInsetPx = [int][Math]::Round(46.0 * [int]$llpMaterialReady.effectiveDpi / 96.0)
+            $llpLightX = $llpLightInsetPx
+            $llpLightY = $llpLightInsetPx
+            if ($EvidenceInteraction -eq 'bottom-right') {
+                $llpLightX = $llpWindowRect.Right - $llpWindowRect.Left - $llpLightInsetPx
+                $llpLightY = $llpWindowRect.Bottom - $llpWindowRect.Top - [int][Math]::Round(96.0 * [int]$llpMaterialReady.effectiveDpi / 96.0)
+            }
+            # Keep optical pointer comparisons off every interactive surface.
+            # All result tiles are clipped to the actual contentClip rectangle.
+            foreach ($llpLightRegionName in @('search', 'contentClip', 'auxiliary')) {
+                $llpLightRegion = $llpMaterialReady.scene.$llpLightRegionName
+                Assert-True ($null -ne $llpLightRegion) "Actual $llpLightRegionName geometry was omitted before optical pointer input."
+                Assert-True (-not ($llpLightX -ge [int]$llpLightRegion.left -and $llpLightX -lt [int]$llpLightRegion.right -and $llpLightY -ge [int]$llpLightRegion.top -and $llpLightY -lt [int]$llpLightRegion.bottom)) "Optical pointer input intersected actual $llpLightRegionName geometry."
+            }
+            if ($null -ne $llpMaterialReady.firstHit) {
+                $llpLightRegion = $llpMaterialReady.firstHit
+                Assert-True (-not ($llpLightX -ge [int]$llpLightRegion.left -and $llpLightX -lt [int]$llpLightRegion.right -and $llpLightY -ge [int]$llpLightRegion.top -and $llpLightY -lt [int]$llpLightRegion.bottom)) 'Optical pointer input intersected the actual focused tile.'
+            }
+            Assert-Equal ([uint32]$llpProcess.Id) ([LightLaunchpadSpotlightProbeNative]::WindowProcessId($llpWindow)) 'Optical pointer HWND no longer belongs to the exact probe process.'
+            $llpPointerWindowRect = [LightLaunchpadSpotlightProbeNative+RECT]::new()
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowRect($llpWindow, [ref]$llpPointerWindowRect)) 'Could not inspect the owned HWND before physical optical input.'
+            foreach ($llpEdge in @('left', 'top', 'right', 'bottom')) {
+                Assert-Equal ([int]$llpWindowRect.$llpEdge) ([int]$llpPointerWindowRect.$llpEdge) 'Optical input HWND moved away from the exact physical fixture rectangle.'
+            }
+            Assert-True ($llpLightX -ge 0 -and $llpLightX -lt ($llpWindowRect.Right - $llpWindowRect.Left) -and $llpLightY -ge 0 -and $llpLightY -lt ($llpWindowRect.Bottom - $llpWindowRect.Top)) 'Optical input is outside the owned HWND.'
+            $llpPhysicalCursorX = [int]$llpWindowRect.Left + $llpLightX
+            $llpPhysicalCursorY = [int]$llpWindowRect.Top + $llpLightY
+            $llpPointerOwner = [LightLaunchpadSpotlightProbeNative]::PointOwners($llpPhysicalCursorX, $llpPhysicalCursorY)
+            Write-Output "METRIC SpotlightEvidencePhysicalPointOwner requestedHwnd=$($llpWindow.ToInt64()) requestedPid=$($llpProcess.Id) pointOwners=$($llpPointerOwner | ConvertTo-Json -Depth 8 -Compress)"
+            Assert-Equal ($llpWindow.ToInt64()) ([long]$llpPointerOwner.rootHwnd) 'Physical optical input point is not owned by the exact probe HWND.'
+            $llpBeforePhysicalCursor = [LightLaunchpadSpotlightProbeNative+POINT]::new()
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::GetCursorPos([ref]$llpBeforePhysicalCursor)) 'Could not preserve the original cursor before optical input.'
+            $llpEvidenceOriginalCursor = $llpBeforePhysicalCursor
+            # WM_MOUSEMOVE alone can immediately receive WM_MOUSELEAVE when
+            # the physical cursor remains outside TrackMouseEvent's HWND.
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::SetCursorPos($llpPhysicalCursorX, $llpPhysicalCursorY)) 'Could not place the physical optical cursor inside the owned HWND.'
+            $llpObservedPhysicalCursor = [LightLaunchpadSpotlightProbeNative+POINT]::new()
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::GetCursorPos([ref]$llpObservedPhysicalCursor)) 'Could not read back the physical optical cursor.'
+            Assert-Equal $llpPhysicalCursorX ([int]$llpObservedPhysicalCursor.X) 'Physical optical cursor X did not reach the requested point.'
+            Assert-Equal $llpPhysicalCursorY ([int]$llpObservedPhysicalCursor.Y) 'Physical optical cursor Y did not reach the requested point.'
+            Write-Output "METRIC SpotlightEvidencePhysicalCursor original=$($llpEvidenceOriginalCursor.X),$($llpEvidenceOriginalCursor.Y) requested=$llpPhysicalCursorX,$llpPhysicalCursorY observed=$($llpObservedPhysicalCursor.X),$($llpObservedPhysicalCursor.Y) ownedHwnd=$($llpWindow.ToInt64())"
+            Write-Output "METRIC SpotlightEvidenceInteraction interaction=$EvidenceInteraction point=$llpLightX,$llpLightY effectiveDpi=$([int]$llpMaterialReady.effectiveDpi) outsideSearchContentAuxiliary=True"
+            $llpLightCoordinates = [IntPtr]::new(($llpLightY -shl 16) -bor ($llpLightX -band 0xFFFF))
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0200, [UIntPtr]::Zero, $llpLightCoordinates)
+            if (-not $llpEvidenceSolid -and $EvidencePolicy -ne 'reduced-motion') {
+                # Let physical movement's queued input reach a presented frame
+                # before DOWN; a late no-button MOVE could otherwise clear held.
+                Wait-LlpCondition {
+                    $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                    if ($null -eq $script:llpMaterialReady) { return $false }
+                    return [uint64]$script:llpMaterialReady.materialPresentedFrames -gt $llpLightFramesBefore
+                } 5000 'Actual physical pointer input did not produce another presented material frame before press.'
+            }
+            if ($EvidenceInteraction -eq 'pressed') {
+                [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0201, [UIntPtr]::new([uint64]1), $llpLightCoordinates)
+                if (-not $llpEvidenceSolid -and $EvidencePolicy -ne 'reduced-motion') {
+                    # Observe real Host/timeline input via acknowledged read-only
+                    # snapshots; no repaint/scene submission between samples.
+                    Wait-LlpCondition {
+                        $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                        if ($null -eq $script:llpMaterialReady) { return $false }
+                        $script:llpPressIntermediate = [double]$script:llpMaterialReady.motionOpticalPress
+                        return $script:llpPressIntermediate -gt 0 -and $script:llpPressIntermediate -lt 1
+                    } 1000 'Optical press never published a continuous intermediate Host value.'
+                    Wait-LlpCondition {
+                        $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                        if ($null -eq $script:llpMaterialReady) { return $false }
+                        return [double]$script:llpMaterialReady.motionOpticalPress -eq 1 -and -not [bool]$script:llpMaterialReady.motionActive
+                    } 1000 'Held optical press did not settle without an active motion timer.'
+                    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0202, [UIntPtr]::Zero, $llpLightCoordinates)
+                    Wait-LlpCondition {
+                        $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                        if ($null -eq $script:llpMaterialReady) { return $false }
+                        $script:llpReleaseIntermediate = [double]$script:llpMaterialReady.motionOpticalPress
+                        return $script:llpReleaseIntermediate -gt 0 -and $script:llpReleaseIntermediate -lt 1
+                    } 1000 'Optical release never published a continuous intermediate Host value.'
+                    Wait-LlpCondition {
+                        $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                        if ($null -eq $script:llpMaterialReady) { return $false }
+                        return [double]$script:llpMaterialReady.motionOpticalPress -eq 0 -and -not [bool]$script:llpMaterialReady.motionActive
+                    } 1000 'Released optical press retained strength or active motion.'
+                    Write-Output "PASS SpotlightEvidence_OpticalPressAndReleaseContinuous pressIntermediate=$script:llpPressIntermediate releaseIntermediate=$script:llpReleaseIntermediate heldIdle=True releasedIdle=True"
+                    # Re-press the same noninteractive point for the requested
+                    # settled pressed PNG; the existing barrier below observes it.
+                    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0201, [UIntPtr]::new([uint64]1), $llpLightCoordinates)
+                }
+            }
+        }
+        try {
             Wait-LlpCondition {
-                $script:llpMaterialReady = Get-LlpReadyState
-                return [string]$script:llpMaterialReady.focus -eq 'results' -and
-                    [uint64]$script:llpMaterialReady.materialSceneGeneration -gt $llpEvidenceFocusGeneration -and
-                    [string]$script:llpMaterialReady.materialPath -eq 'high-fidelity' -and
-                    [string]$script:llpMaterialReady.materialState -eq 'live' -and
-                    [uint64]$script:llpMaterialReady.materialPresentedSceneGeneration -ge [uint64]$script:llpMaterialReady.materialSceneGeneration
-            } 5000 'Controlled material evidence did not present the exact focused-result state.'
-            Write-Output "METRIC SpotlightEvidenceState query='$([string]$llpMaterialReady.searchValue)' focus=$([string]$llpMaterialReady.focus) filtered=$([int]$llpMaterialReady.filteredCount) scene=$([uint64]$llpMaterialReady.materialSceneGeneration)"
-            $llpPresentedReadyPath = Join-Path $llpEvidenceRoot 'presented-ready.json'
-            $llpMaterialReady | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $llpPresentedReadyPath -Encoding UTF8
+                [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+                $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                if ($null -eq $script:llpMaterialReady) { return $false }
+                # The last sampled frame may still be the released idle frame
+                # until the re-press receives its first 16ms tick. Require the
+                # requested strength, not an obsolete motionActive=false alone.
+                $llpOpticalPressSettled = $EvidenceInteraction -ne 'pressed' -or $llpEvidenceSolid -or
+                    [double]$script:llpMaterialReady.motionOpticalPress -eq $(if ($EvidencePolicy -eq 'reduced-motion') { 0.0 } else { 1.0 })
+                return -not [bool]$script:llpMaterialReady.motionActive -and
+                    [double]$script:llpMaterialReady.motionOpacity -ge 0.999 -and $llpOpticalPressSettled
+            } 5000 'Evidence query, focus, and interaction motion did not settle before freezing.'
+        }
+        catch { Write-LlpEvidenceBarrierFailure 0; throw }
+        if ($EvidenceInteraction -eq 'pressed' -and -not $llpEvidenceSolid) {
+            Assert-Equal $(if ($EvidencePolicy -eq 'reduced-motion') { 0.0 } else { 1.0 }) ([double]$llpMaterialReady.motionOpticalPress) 'Settled optical press violates the actual motion policy.'
+        }
+        # The existing refresh message submits a new immutable scene. Observe
+        # its fixed generation without submitting another on every poll.
+        $llpSettledSceneGeneration = [uint64]$llpMaterialReady.materialSceneGeneration
+        if (-not $llpEvidenceSolid) {
+            try {
+                Wait-LlpCondition {
+                    $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                    if ($null -eq $script:llpMaterialReady) { return $false }
+                    return [uint64]$script:llpMaterialReady.materialPresentedSceneGeneration -ge $llpSettledSceneGeneration
+                } 5000 'The final settled evidence scene was not actually presented before freezing.'
+            }
+            catch { Write-LlpEvidenceBarrierFailure $llpSettledSceneGeneration; throw }
+        }
+        [void][LightLaunchpadSpotlightProbeNative]::UpdateWindow($llpWindow)
+        Wait-LlpCondition {
+            $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+            return $null -ne $script:llpMaterialReady
+        } 3000 'Updated Spotlight evidence did not publish an acknowledged ready snapshot before freezing.'
+        if ($null -ne $llpOffsetTargetRect) {
+            Assert-Equal ([uint32]$llpProcess.Id) ([LightLaunchpadSpotlightProbeNative]::WindowProcessId($llpWindow)) 'The offset evidence HWND no longer belongs to the exact process.'
+            $llpOffsetFinalRect = [LightLaunchpadSpotlightProbeNative+RECT]::new()
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowRect($llpWindow, [ref]$llpOffsetFinalRect)) 'Could not inspect the offset HWND before evidence freeze.'
+            foreach ($llpEdge in @('left', 'top', 'right', 'bottom')) {
+                Assert-Equal ([int]$llpOffsetTargetRect.$llpEdge) ([int]$llpOffsetFinalRect.$llpEdge) 'The actual evidence HWND left its explicit physical target.'
+                Assert-Equal ([int]$llpOffsetFinalRect.$llpEdge) ([int]$llpMaterialReady.windowRect.$llpEdge) 'Actual-ready geometry did not match the moved full HWND.'
+            }
+            if ($llpOffsetRequiredActivation -ne 0) {
+                Assert-Equal $llpOffsetRequiredActivation ([uint64]$llpMaterialReady.materialRequestedActivation) 'The explicit offset evidence changed activation before freeze.'
+                Assert-Equal $llpOffsetRequiredActivation ([uint64]$llpMaterialReady.materialCommittedActivation) 'The explicit offset activation was not actually committed before freeze.'
+            }
+        }
+        Assert-LlpEvidenceFocusState $llpMaterialReady $EvidenceFocusTarget
+        # Exercise the actual owned HWND writer while its old destination is
+        # held open, then verify that the acknowledged snapshot is observational.
+        $llpSnapshotBefore = $llpMaterialReady
+        $llpSnapshotForegroundBefore = [LightLaunchpadSpotlightProbeNative]::GetForegroundWindow()
+        $llpHeldReadyReader = Open-LlpReadyStateReader $llpReadyPath
+        $llpSnapshotObservation = [pscustomobject]@{ attempts = 0 }
+        try {
+            Wait-LlpCondition {
+                $llpSnapshotObservation.attempts += 1
+                $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                if ($llpSnapshotObservation.attempts -eq 1) {
+                    Assert-True ($null -eq $script:llpMaterialReady) 'A blocked ready publication was acknowledged as a fresh snapshot.'
+                    $llpHeldReadyReader.Dispose()
+                    return $false
+                }
+                return $null -ne $script:llpMaterialReady
+            } 3000 'Closing the owned destination reader did not permit an acknowledged native snapshot.'
+        }
+        finally { $llpHeldReadyReader.Dispose() }
+        Assert-True ($llpSnapshotObservation.attempts -ge 2) 'The acknowledged-snapshot observation did not exercise its denied first attempt.'
+        foreach ($llpSnapshotField in @('materialSceneGeneration', 'materialRequestedActivation', 'materialCommittedActivation', 'focus', 'searchValue', 'windowVisible')) {
+            Assert-Equal $llpSnapshotBefore.$llpSnapshotField $llpMaterialReady.$llpSnapshotField "Diagnostic snapshots changed $llpSnapshotField."
+        }
+        foreach ($llpEdge in @('left', 'top', 'right', 'bottom')) {
+            Assert-Equal $llpSnapshotBefore.windowRect.$llpEdge $llpMaterialReady.windowRect.$llpEdge 'Diagnostic snapshots moved the owned HWND.'
+        }
+        Assert-Equal $llpSnapshotForegroundBefore ([LightLaunchpadSpotlightProbeNative]::GetForegroundWindow()) 'Diagnostic snapshots changed actual foreground ownership.'
+        Assert-LlpEvidenceFocusState $llpMaterialReady $EvidenceFocusTarget
+        Write-Output 'PASS SpotlightEvidence_DevelopmentSnapshotDoesNotSubmitOrActivate heldDestinationAcknowledged=False closedDestinationAcknowledged=True'
+        $llpMaterialReady | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'presented-ready.json') -Encoding UTF8
+        if ($llpEvidenceSolid) {
+            $llpAffinity = [uint32]0
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowDisplayAffinity($llpWindow, [ref]$llpAffinity)) 'Could not inspect solid-policy capture affinity.'
+            Assert-Equal 0 $llpAffinity 'Solid policy unexpectedly retained normal live capture exclusion.'
+            $llpMaterialReady | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'frozen-ready.json') -Encoding UTF8
+            [void](Save-LlpScreenEvidence $llpWindow $llpInitialScreenPath $llpMaterialReady.materialOwnershipProbeBounds)
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+            if (-not $llpProcess.WaitForExit(10000)) { throw 'Solid-policy evidence probe did not exit.' }
+            Assert-Equal 0 $llpProcess.ExitCode 'Solid-policy evidence probe exit code mismatch.'
+            Write-Output 'PASS SpotlightFlow_SolidPolicyEvidence'
+            return
         }
         [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::new([uint64]4), [IntPtr]::Zero)
-        Wait-LlpCondition {
-            $script:llpMaterialReady = Get-LlpReadyState
-            return $null -ne $script:llpMaterialReady.PSObject.Properties['materialEvidenceBaselineCaptured'] -and
-                [bool]$script:llpMaterialReady.materialEvidenceBaselineCaptured
-        } 10000 'Spotlight did not snapshot and pause on its last committed desktop evidence.'
+        try {
+            Wait-LlpCondition {
+                $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                if ($null -eq $script:llpMaterialReady) { return $false }
+                return $null -ne $script:llpMaterialReady.PSObject.Properties['materialEvidenceBaselineCaptured'] -and
+                    [bool]$script:llpMaterialReady.materialEvidenceBaselineCaptured
+            } 10000 'Spotlight did not snapshot and pause on its last committed desktop evidence.'
+        }
+        catch { Write-LlpEvidenceBarrierFailure $llpSettledSceneGeneration 'committed-desktop-snapshot'; throw }
         $llpEvidenceBaseline = $llpMaterialReady
         Assert-True (-not [string]::IsNullOrWhiteSpace([string]$llpEvidenceBaseline.materialEvidenceBaselineDesktopHash)) 'Spotlight committed desktop evidence did not publish a stable GPU texture hash.'
         Assert-True ([uint64]$llpEvidenceBaseline.materialEvidenceBaselineFrameIdentity -gt 0) 'Spotlight committed desktop evidence did not publish the last presented frame identity.'
         Assert-True ([uint64]$llpEvidenceBaseline.materialEvidenceBaselineSceneGeneration -gt 0) 'Spotlight committed desktop evidence did not publish the last presented scene generation.'
+        $llpCandidateForegroundBefore = [LightLaunchpadSpotlightProbeNative]::GetForegroundWindow()
+        $llpCandidateVisibleBefore = [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)
+        Assert-Equal $llpWindow $llpCandidateForegroundBefore 'Spotlight lost actual foreground ownership before the candidate delta.'
+        Assert-True $llpCandidateVisibleBefore 'Spotlight was not actually visible before the candidate delta.'
+        $llpEvidenceCandidateBounds = Get-LlpEvidenceCandidateBounds $llpEvidenceBaseline.windowRect
         $llpEvidenceCandidateWindow = [LightLaunchpadSpotlightProbeNative]::CreateAuxiliaryWindow(
-            ([int]$llpEvidenceBaseline.monitorBounds.left + 48),
-            ([int]$llpEvidenceBaseline.monitorBounds.top + 48),
-            240,
-            160)
+            ([int]$llpEvidenceCandidateBounds.left),
+            ([int]$llpEvidenceCandidateBounds.top),
+            ([int]$llpEvidenceCandidateBounds.width),
+            ([int]$llpEvidenceCandidateBounds.height),
+            $false)
         Assert-True ($llpEvidenceCandidateWindow -ne [IntPtr]::Zero) 'Could not create the real DISPLAY1 Spotlight candidate delta.'
         try {
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::SetWindowPos($llpEvidenceCandidateWindow, [IntPtr]::new(-1), 0, 0, 0, 0, 0x0013)) 'Could not place the contained candidate delta above the excluded Spotlight without activation.'
+            $llpCandidateForegroundAfter = [LightLaunchpadSpotlightProbeNative]::GetForegroundWindow()
+            $llpCandidateVisibleAfter = [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)
+            Write-Output "METRIC SpotlightEvidenceCandidateWindow foregroundBefore=$llpCandidateForegroundBefore foregroundAfter=$llpCandidateForegroundAfter visibleBefore=$llpCandidateVisibleBefore visibleAfter=$llpCandidateVisibleAfter noActivate=True"
+            [ordered]@{
+                foregroundBefore = $llpCandidateForegroundBefore.ToInt64(); foregroundAfter = $llpCandidateForegroundAfter.ToInt64()
+                visibleBefore = $llpCandidateVisibleBefore; visibleAfter = $llpCandidateVisibleAfter
+                candidateWindow = $llpEvidenceCandidateWindow.ToInt64(); noActivate = $true
+                candidateBounds = $llpEvidenceCandidateBounds; topmost = $true
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $llpEvidenceRoot 'candidate-window-state.json') -Encoding UTF8
+            Assert-Equal $llpCandidateForegroundBefore $llpCandidateForegroundAfter 'The intentionally unpresented candidate stole Spotlight foreground ownership.'
+            Assert-True $llpCandidateVisibleAfter 'The intentionally unpresented candidate hid Spotlight.'
             [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::new([uint64]5), [IntPtr]::Zero)
             Wait-LlpCondition {
-                $script:llpMaterialReady = Get-LlpReadyState
+                $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+                if ($null -eq $script:llpMaterialReady) { return $false }
                 return $null -ne $script:llpMaterialReady.PSObject.Properties['materialEvidenceCandidateCaptured'] -and
                     [bool]$script:llpMaterialReady.materialEvidenceCandidateCaptured
             } 10000 'Spotlight did not acquire the intentionally unpresented real desktop candidate.'
@@ -1256,9 +2488,17 @@ public static class LightLaunchpadSpotlightProbeNative {
             Assert-True ([LightLaunchpadSpotlightProbeNative]::UpdateWindow($llpEvidenceBackground)) 'Could not repaint the evidence background behind Spotlight before the freeze commit.'
         }
         [void][LightLaunchpadSpotlightProbeNative]::DwmFlush()
+        if ($null -ne $llpEvidenceOriginalCursor) {
+            $llpFreezePhysicalCursor = [LightLaunchpadSpotlightProbeNative+POINT]::new()
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::GetCursorPos([ref]$llpFreezePhysicalCursor)) 'Could not observe the physical optical cursor before native freeze.'
+            Assert-Equal $llpPhysicalCursorX ([int]$llpFreezePhysicalCursor.X) 'Physical optical cursor X changed before native freeze.'
+            Assert-Equal $llpPhysicalCursorY ([int]$llpFreezePhysicalCursor.Y) 'Physical optical cursor Y changed before native freeze.'
+            Write-Output "METRIC SpotlightEvidencePhysicalCursorBeforeFreeze observed=$($llpFreezePhysicalCursor.X),$($llpFreezePhysicalCursor.Y)"
+        }
         [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::new([uint64]2), [IntPtr]::Zero)
         Wait-LlpCondition {
-            $script:llpMaterialReady = Get-LlpReadyState
+            $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+            if ($null -eq $script:llpMaterialReady) { return $false }
             return [string]$script:llpMaterialReady.materialPath -eq 'high-fidelity' -and [string]$script:llpMaterialReady.materialState -eq 'frozen-evidence'
         } 10000 'Spotlight did not freeze its committed DComp frame for compositor-level ownership evidence.'
         Assert-Equal $true ([bool]$llpMaterialReady.materialEvidenceFreezeCommitSucceeded) 'Spotlight evidence freeze did not publish a successful real DComp commit.'
@@ -1277,8 +2517,15 @@ public static class LightLaunchpadSpotlightProbeNative {
             finally { if ($llpEvidenceDc -ne [IntPtr]::Zero) { [void][LightLaunchpadSpotlightProbeNative]::ReleaseDC([IntPtr]::Zero, $llpEvidenceDc) } }
             Write-Output "METRIC SpotlightEvidenceBackgroundFrozen pixel=$llpEvidenceFrozenPixel"
         }
-        $llpMaterialReady = Get-LlpReadyState
+        # A concurrent parent reader may briefly deny atomic ready publication.
+        # Observe a fresh ACK within the existing snapshot bound; never replay
+        # freeze/rebuild actions or accept a stale file as their replacement.
+        Wait-LlpCondition {
+            $script:llpMaterialReady = Get-LlpReadyState -SnapshotOnly
+            return $null -ne $script:llpMaterialReady
+        } 3000 'The frozen evidence read did not obtain an acknowledged terminal snapshot.'
         Assert-Equal 'frozen-evidence' ([string]$llpMaterialReady.materialState) 'The frozen evidence snapshot was not captured at the terminal compositor state.'
+        Assert-LlpEvidenceFocusState $llpMaterialReady $EvidenceFocusTarget
         $llpFrozenReadyPath = Join-Path $llpEvidenceRoot 'frozen-ready.json'
         $llpMaterialReady | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $llpFrozenReadyPath -Encoding UTF8
         $llpInitialMarkerPixels = Save-LlpScreenEvidence $llpWindow $llpInitialScreenPath $llpMaterialReady.materialOwnershipProbeBounds
@@ -1287,7 +2534,10 @@ public static class LightLaunchpadSpotlightProbeNative {
         $llpFrozenEvidence = $llpMaterialReady
         [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::new([uint64]3), [IntPtr]::Zero)
         [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
-        $llpTerminalEvidence = Get-LlpReadyState
+        Wait-LlpCondition {
+            $script:llpTerminalEvidence = Get-LlpReadyState -SnapshotOnly
+            return $null -ne $script:llpTerminalEvidence
+        } 3000 'The terminal rebuild probe did not obtain an acknowledged snapshot.'
         Assert-Equal 'frozen-evidence' ([string]$llpTerminalEvidence.materialState) 'A rebuild request resumed terminal Spotlight evidence.'
         Assert-Equal ([uint64]$llpFrozenEvidence.materialPresentedFrames) ([uint64]$llpTerminalEvidence.materialPresentedFrames) 'Terminal Spotlight evidence presented another frame.'
         Assert-Equal ([string]$llpFrozenEvidence.materialEvidenceFreezeDesktopHash) ([string]$llpTerminalEvidence.materialEvidenceFreezeDesktopHash) 'Terminal Spotlight evidence changed its committed desktop proof.'
@@ -1344,6 +2594,96 @@ public static class LightLaunchpadSpotlightProbeNative {
         Assert-Equal $false ([bool]$llpMaterialReady.materialDirectLayerTransparent) 'Forced fallback unexpectedly discarded its layered HWND pixels.'
         Write-Output "METRIC SpotlightOwnership state=$([string]$llpMaterialReady.materialState) directTransparent=$([bool]$llpMaterialReady.materialDirectLayerTransparent) markerPixels=$llpInitialMarkerPixels screenshot='$llpInitialScreenPath'"
     }
+    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x0111, [UIntPtr]::new([uint64]1004), [IntPtr]::Zero)
+    $llpSettingsWindow = [IntPtr]::Zero
+    Wait-LlpCondition { $script:llpSettingsWindow = [LightLaunchpadSpotlightProbeNative]::FindOtherVisibleWindowForProcess([uint32]$llpProcess.Id, $llpWindow); $script:llpSettingsWindow -ne [IntPtr]::Zero } 5000 'Visible Spotlight did not open Settings for immediate geometry changes.'
+    $llpGeometrySettingsPath = Join-Path $llpDataDirectory 'settings.json'
+    $llpOriginalGeometrySettings = Get-Content -Raw -Encoding UTF8 -LiteralPath $llpGeometrySettingsPath | ConvertFrom-Json
+    $llpGeometryDiagnosticsControl = [LightLaunchpadSpotlightProbeNative]::GetDlgItem($llpSettingsWindow, 3015)
+    $llpGeometryInitialHotkeyStatus = ([LightLaunchpadSpotlightProbeNative]::ControlText($llpGeometryDiagnosticsControl) -split '\r?\n' | Where-Object { $_.StartsWith('Hotkey: ') })
+    Write-Output "METRIC SpotlightSettingsHotkey before='$llpGeometryInitialHotkeyStatus'"
+    $llpGeometryDisplayMode = [LightLaunchpadSpotlightProbeNative]::GetDlgItem($llpSettingsWindow, 3004)
+    Assert-Equal 1 ([int64][LightLaunchpadSpotlightProbeNative]::SendMessage($llpGeometryDisplayMode, 0x0147, [UIntPtr]::Zero, [IntPtr]::Zero)) 'Newly opened Settings did not retain the persisted Spotlight mode selection.'
+    $llpGeometryCategory = [LightLaunchpadSpotlightProbeNative]::GetDlgItem($llpSettingsWindow, 3030)
+    Assert-True ($llpGeometryCategory -ne [IntPtr]::Zero) 'Immediate Spotlight geometry changes require the real Settings category control.'
+    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpGeometryCategory, 0x0186, [UIntPtr]::new([uint64]2), [IntPtr]::Zero)
+    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpSettingsWindow, 0x0111, [UIntPtr]::new([uint64](3030 -bor (1 -shl 16))), $llpGeometryCategory)
+    $llpGeometryWorkArea = [LightLaunchpadSpotlightProbeNative]::MonitorWorkArea($llpWindow)
+    foreach ($llpGeometryStep in @(
+        @{ Name = 'changed'; Width = 520; Height = 420 },
+        @{ Name = 'restored'; Width = [int]$llpOriginalGeometrySettings.SpotlightWidth; Height = [int]$llpOriginalGeometrySettings.SpotlightHeight }
+    )) {
+        foreach ($llpGeometryField in @(
+            @{ Id = 3006; Property = 'SpotlightWidth'; Value = $llpGeometryStep.Width },
+            @{ Id = 3007; Property = 'SpotlightHeight'; Value = $llpGeometryStep.Height }
+        )) {
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+            $llpGeometryBefore = Get-LlpReadyState
+            $llpGeometryPriorActivation = [uint64]$llpGeometryBefore.materialRequestedActivation
+            $llpGeometryPriorRebuilds = [uint64]$llpGeometryBefore.materialDeviceRebuilds
+            $llpGeometryControl = [LightLaunchpadSpotlightProbeNative]::GetDlgItem($llpSettingsWindow, $llpGeometryField.Id)
+            Assert-True ($llpGeometryControl -ne [IntPtr]::Zero -and [LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpGeometryControl)) 'The immediate geometry edit was not visible on Appearance.'
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::SetControlText($llpGeometryControl, [string]$llpGeometryField.Value)) 'Could not edit the real Spotlight dimension control.'
+            Assert-Equal ([string]$llpGeometryField.Value) ([LightLaunchpadSpotlightProbeNative]::ControlText($llpGeometryControl)) 'The real Spotlight dimension control did not receive the numeric draft.'
+            [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpSettingsWindow, 0x0111, [UIntPtr]::new([uint64]($llpGeometryField.Id -bor (0x0200 -shl 16))), $llpGeometryControl)
+            $llpGeometrySaved = Get-Content -Raw -Encoding UTF8 -LiteralPath $llpGeometrySettingsPath | ConvertFrom-Json
+            Assert-Equal ([int]$llpGeometryField.Value) ([int]$llpGeometrySaved.($llpGeometryField.Property)) 'Dimension blur did not persist immediately without Apply.'
+            Assert-Equal ([string]$llpOriginalGeometrySettings.DisplayMode) ([string]$llpGeometrySaved.DisplayMode) 'An unrelated Spotlight dimension blur changed the persisted display mode.'
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::IsWindowVisible($llpWindow)) 'Changing a Spotlight dimension hid the visible launcher.'
+            try {
+                Wait-LlpCondition {
+                    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+                    $script:llpGeometryReady = Get-LlpReadyState
+                    if ($null -eq $script:llpGeometryReady -or [uint64]$script:llpGeometryReady.materialRequestedActivation -le $llpGeometryPriorActivation) { return $false }
+                    if ($MaterialFailure -eq 'None') {
+                        return [string]$script:llpGeometryReady.materialPath -eq 'high-fidelity' -and
+                            [string]$script:llpGeometryReady.materialState -eq 'live' -and
+                            [uint64]$script:llpGeometryReady.materialCommittedActivation -eq [uint64]$script:llpGeometryReady.materialRequestedActivation -and
+                            [uint64]$script:llpGeometryReady.materialPresentedSceneGeneration -ge [uint64]$script:llpGeometryReady.materialRequestedSceneGeneration -and
+                            [int]$script:llpGeometryReady.materialAuxiliaryBounds.right -eq [int]$script:llpGeometryReady.scene.auxiliary.right -and
+                            [int]$script:llpGeometryReady.materialAuxiliaryBounds.bottom -eq [int]$script:llpGeometryReady.scene.auxiliary.bottom
+                    }
+                    return [string]$script:llpGeometryReady.materialPath -eq 'fallback' -and
+                        [string]$script:llpGeometryReady.materialState -eq 'fallback' -and
+                        [string]$script:llpGeometryReady.materialFailure -eq 'ForcedForTest' -and
+                        [uint64]$script:llpGeometryReady.materialDeviceRebuilds -gt $llpGeometryPriorRebuilds
+                } 10000 'Visible Spotlight dimension change retained an old renderer activation or stale scene bounds.'
+            }
+            catch {
+                Write-Output ('METRIC SpotlightSettingsGeometryFailure field=' + $llpGeometryField.Property + ' ready=' + ($llpGeometryReady | Select-Object materialRequestedActivation, materialCommittedActivation, materialRequestedSceneGeneration, materialPresentedSceneGeneration, materialDeviceRebuilds, materialPath, materialState, materialFailure, materialAuxiliaryBounds, scene, effectiveDpi, windowRect | ConvertTo-Json -Depth 8 -Compress))
+                throw
+            }
+            $llpGeometryDpi = [int]$llpGeometryReady.effectiveDpi
+            $llpGeometryExpectedWidth = [Math]::Min([int][Math]::Floor(([int]$llpGeometrySaved.SpotlightWidth * $llpGeometryDpi + 48) / 96.0), $llpGeometryWorkArea.Right - $llpGeometryWorkArea.Left)
+            $llpGeometryExpectedHeight = [Math]::Min([int][Math]::Floor(([int]$llpGeometrySaved.SpotlightHeight * $llpGeometryDpi + 48) / 96.0), $llpGeometryWorkArea.Bottom - $llpGeometryWorkArea.Top)
+            $llpGeometryExpectedLeft = $llpGeometryWorkArea.Left + [int][Math]::Floor(($llpGeometryWorkArea.Right - $llpGeometryWorkArea.Left - $llpGeometryExpectedWidth) / 2.0)
+            $llpGeometryExpectedTop = $llpGeometryWorkArea.Top + [int][Math]::Floor(($llpGeometryWorkArea.Bottom - $llpGeometryWorkArea.Top - $llpGeometryExpectedHeight) / 2.0)
+            $llpGeometryRect = [LightLaunchpadSpotlightProbeNative+RECT]::new()
+            Assert-True ([LightLaunchpadSpotlightProbeNative]::GetWindowRect($llpWindow, [ref]$llpGeometryRect)) 'Could not inspect the resized visible Spotlight window.'
+            Assert-Equal $llpGeometryExpectedWidth ($llpGeometryRect.Right - $llpGeometryRect.Left) 'Immediate Spotlight width did not match the configured DIP size bounded to the monitor work area.'
+            Assert-Equal $llpGeometryExpectedHeight ($llpGeometryRect.Bottom - $llpGeometryRect.Top) 'Immediate Spotlight height did not match the configured DIP size bounded to the monitor work area.'
+            Assert-Equal $llpGeometryExpectedLeft $llpGeometryRect.Left 'Immediate Spotlight resize did not recenter horizontally on the monitor work area.'
+            Assert-Equal $llpGeometryExpectedTop $llpGeometryRect.Top 'Immediate Spotlight resize did not recenter vertically on the monitor work area.'
+            Assert-True ($llpGeometryRect.Left -ge $llpGeometryWorkArea.Left -and $llpGeometryRect.Top -ge $llpGeometryWorkArea.Top -and $llpGeometryRect.Right -le $llpGeometryWorkArea.Right -and $llpGeometryRect.Bottom -le $llpGeometryWorkArea.Bottom) 'Immediate Spotlight resize escaped the selected monitor work area.'
+            Assert-Equal $llpGeometryExpectedWidth ([int]$llpGeometryReady.windowRect.right - [int]$llpGeometryReady.windowRect.left) 'Ready diagnostics retained an old Spotlight width.'
+            Assert-Equal $llpGeometryExpectedHeight ([int]$llpGeometryReady.windowRect.bottom - [int]$llpGeometryReady.windowRect.top) 'Ready diagnostics retained an old Spotlight height.'
+            Write-Output "METRIC SpotlightSettingsGeometry step=$($llpGeometryStep.Name) field=$($llpGeometryField.Property) configured=$($llpGeometryField.Value) dpi=$llpGeometryDpi size=${llpGeometryExpectedWidth}x${llpGeometryExpectedHeight} path=$([string]$llpGeometryReady.materialPath) activation=$([uint64]$llpGeometryReady.materialRequestedActivation) committed=$([uint64]$llpGeometryReady.materialCommittedActivation) rebuilds=$([uint64]$llpGeometryReady.materialDeviceRebuilds)"
+        }
+    }
+    Assert-True ([LightLaunchpadSpotlightProbeNative]::ControlText($llpGeometryDiagnosticsControl).Contains('Hotkey: registered: ' + [string]$llpOriginalGeometrySettings.Hotkey)) 'The real geometry Settings transaction did not register its configured hotkey.'
+    $llpSettingsRegisteredHotkey = $true
+    Write-Output "METRIC SpotlightSettingsHotkey registered=True hotkey='$([string]$llpOriginalGeometrySettings.Hotkey)' reopenRoute=WindowsAlt9"
+    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpGeometryCategory, 0x0186, [UIntPtr]::Zero, [IntPtr]::Zero)
+    [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpSettingsWindow, 0x0111, [UIntPtr]::new([uint64](3030 -bor (1 -shl 16))), $llpGeometryCategory)
+    $llpMaterialReady = $llpGeometryReady
+    if ($MaterialFailure -ne 'None') {
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpSettingsWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+        Wait-LlpCondition { -not [LightLaunchpadSpotlightProbeNative]::IsWindow($llpSettingsWindow) } 3000 'Fallback Settings did not close after restoring dimensions.'
+        [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpWindow, 0x804B, [UIntPtr]::Zero, [IntPtr]::Zero)
+        Write-Output ('METRIC SpotlightSettingsClose ready=' + ((Get-LlpReadyState) | Select-Object windowVisible, motionActive, motionTargetVisible, motionOpacity, displayMode, materialPath, materialState, foregroundWindow, foregroundProcessId | ConvertTo-Json -Depth 4 -Compress))
+        Assert-Equal ([string]$llpOriginalGeometrySettings.Hotkey) ([string](Get-Content -Raw -Encoding UTF8 -LiteralPath $llpGeometrySettingsPath | ConvertFrom-Json).Hotkey) 'Closing geometry Settings changed the configured hotkey.'
+    }
+    Write-Output "PASS SpotlightSettings_VisibleDimensionsPersistAndRebuildImmediately path=$([string]$llpMaterialReady.materialPath)"
     $llpModeTransitionOpenOffset = 0
     if ($MaterialFailure -eq 'None') {
         $llpTransitionActivation = [uint64]$llpMaterialReady.materialRequestedActivation
@@ -1574,10 +2914,16 @@ public static class LightLaunchpadSpotlightProbeNative {
     Send-LlpKey $llpWindow 0x28
     Write-LlpNavigationDiagnostic 'after-down'
     Assert-Equal $false $llpElement.Current.HasKeyboardFocus 'Down did not move focus from search into results.'
-    Wait-LlpCondition {
-        $script:llpMaterialAfterDown = Get-LlpReadyState
-        $null -ne $script:llpMaterialAfterDown -and [uint64]$script:llpMaterialAfterDown.materialSceneGeneration -gt $llpBeforeDownGeneration
-    } 3000 'Down did not advance the immutable material scene generation.'
+    try {
+        Wait-LlpCondition {
+            $script:llpMaterialAfterDown = Get-LlpReadyState
+            $null -ne $script:llpMaterialAfterDown -and [uint64]$script:llpMaterialAfterDown.materialSceneGeneration -gt $llpBeforeDownGeneration
+        } 3000 'Down did not advance the immutable material scene generation.'
+    }
+    catch {
+        Write-LlpNavigationDiagnostic 'down-generation-timeout'
+        throw
+    }
     $llpAfterDownGeneration = [uint64]$llpMaterialAfterDown.materialSceneGeneration
     if (-not [string]::IsNullOrWhiteSpace($EvidenceDirectory)) {
         Save-LlpWindowEvidence $llpWindow (Join-Path $llpEvidenceRoot '02-result-focus.png')
@@ -1767,16 +3113,52 @@ public static class LightLaunchpadSpotlightProbeNative {
     Write-Output 'PASS SpotlightFlow_AltDSearchEnterAndResultNavigationLaunchExactTargets'
 }
 finally {
-    if ($llpProcess -and -not $llpProcess.HasExited) {
-        Stop-Process -Id $llpProcess.Id -Force
-        $llpProcess.WaitForExit()
+    $llpSamplerCleanupError = $null
+    try {
+        if ($llpVisibleMemorySampler) {
+            try { $llpVisibleMemorySampler.Dispose() }
+            catch { $llpSamplerCleanupError = $_ }
+        }
     }
-    Wait-LlpIsolatedProbeProcessesExited -AnyWithinTempRoot -Stage 'SpotlightFlow final cleanup'
-    $llpResolvedTemp = [System.IO.Path]::GetFullPath($llpTempRoot)
-    $llpExpectedTempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
-    if ($llpResolvedTemp.StartsWith($llpExpectedTempRoot, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $llpResolvedTemp)) {
-        $llpTempItem = Get-Item -LiteralPath $llpResolvedTemp -Force
-        if (($llpTempItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing to clean reparse-point test output $llpResolvedTemp." }
-        Remove-Item -LiteralPath $llpResolvedTemp -Recurse -Force
+    finally {
+        try {
+            if ($llpProcess -and -not $llpProcess.HasExited) {
+                Stop-Process -Id $llpProcess.Id -Force
+                $llpProcess.WaitForExit()
+            }
+            if ($llpDisplayBackgroundProcess -and -not $llpDisplayBackgroundProcess.HasExited) {
+                [void][LightLaunchpadSpotlightProbeNative]::SendMessage($llpDisplayBackgroundWindow, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+                if (-not $llpDisplayBackgroundProcess.WaitForExit(3000)) {
+                    Stop-Process -Id $llpDisplayBackgroundProcess.Id -Force
+                    $llpDisplayBackgroundProcess.WaitForExit()
+                }
+            }
+            Wait-LlpIsolatedProbeProcessesExited -AnyWithinTempRoot -Stage 'SpotlightFlow final cleanup'
+            $llpResolvedTemp = [System.IO.Path]::GetFullPath($llpTempRoot)
+            $llpExpectedTempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+            if ($llpResolvedTemp.StartsWith($llpExpectedTempRoot, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $llpResolvedTemp)) {
+                $llpTempItem = Get-Item -LiteralPath $llpResolvedTemp -Force
+                if (($llpTempItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing to clean reparse-point test output $llpResolvedTemp." }
+                Remove-Item -LiteralPath $llpResolvedTemp -Recurse -Force
+            }
+        }
+        catch {
+            if ($llpSamplerCleanupError) {
+                Write-Warning "Owned probe cleanup also failed: $($_.Exception.Message)"
+                throw $llpSamplerCleanupError
+            }
+            throw
+        }
+        finally {
+            if ($null -ne $llpEvidenceOriginalCursor) {
+                Assert-True ([LightLaunchpadSpotlightProbeNative]::SetCursorPos($llpEvidenceOriginalCursor.X, $llpEvidenceOriginalCursor.Y)) 'Could not restore the original optical-evidence cursor.'
+                $llpRestoredEvidenceCursor = [LightLaunchpadSpotlightProbeNative+POINT]::new()
+                Assert-True ([LightLaunchpadSpotlightProbeNative]::GetCursorPos([ref]$llpRestoredEvidenceCursor)) 'Could not read back the restored optical-evidence cursor.'
+                Assert-Equal ([int]$llpEvidenceOriginalCursor.X) ([int]$llpRestoredEvidenceCursor.X) 'Original optical-evidence cursor X was not restored.'
+                Assert-Equal ([int]$llpEvidenceOriginalCursor.Y) ([int]$llpRestoredEvidenceCursor.Y) 'Original optical-evidence cursor Y was not restored.'
+                Write-Output "METRIC SpotlightEvidencePhysicalCursorRestored observed=$($llpRestoredEvidenceCursor.X),$($llpRestoredEvidenceCursor.Y)"
+            }
+        }
     }
+    if ($llpSamplerCleanupError) { throw $llpSamplerCleanupError }
 }

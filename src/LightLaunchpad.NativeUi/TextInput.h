@@ -52,7 +52,7 @@ public:
     bool Undo();
     bool Redo();
 
-    void BeginComposition();
+    void BeginComposition(bool preserveCommittedLegacyText = false);
     void UpdateComposition(const std::wstring& text, size_t caret);
     bool CommitComposition(const std::wstring& result);
     void CancelComposition();

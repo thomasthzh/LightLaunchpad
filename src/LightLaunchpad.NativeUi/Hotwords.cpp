@@ -4,6 +4,7 @@
 #include <objbase.h>
 #include <powrprof.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cmath>
@@ -327,14 +328,18 @@ const std::vector<HotwordEntry>& GetV2AddedBuiltinHotwords()
         {L"next", L"当前窗口移到下一块显示器", ActionKind::Builtin, L"win_next", true},
         {L"alpha", L"调整当前窗口透明度（如 alpha 80）", ActionKind::Builtin, L"win_alpha", true},
         {L"bright", L"调整外接显示器硬件亮度（0-100）", ActionKind::Builtin, L"monitor_bright", true},
-        {L"click", L"鼠标连点器开关（Ctrl+Alt+D，支持 click 50 / right / off）", ActionKind::Builtin, L"auto_clicker", true}
+        {L"click", L"鼠标连点器开关（Ctrl+Alt+D，支持 click 50 / right / off）", ActionKind::Builtin, L"auto_clicker", true},
+        {L"timer", L"番茄专注倒计时（如 timer 25 / timer 5 喝水 / timer off）", ActionKind::Builtin, L"focus_timer", true},
+        {L"mute", L"系统音量静音 / 取消静音", ActionKind::Builtin, L"media_mute", true},
+        {L"play", L"全局媒体播放 / 暂停", ActionKind::Builtin, L"media_play", true},
+        {L"nexttrack", L"全局媒体下一曲", ActionKind::Builtin, L"media_next", true}
     };
     return kAdded;
 }
 
 bool BuiltinAcceptsArgument(const std::wstring& target)
 {
-    return target == L"keep_awake" || target == L"win_alpha" || target == L"monitor_bright" || target == L"auto_clicker";
+    return target == L"keep_awake" || target == L"win_alpha" || target == L"monitor_bright" || target == L"auto_clicker" || target == L"focus_timer";
 }
 
 } // namespace
@@ -369,6 +374,10 @@ void HotwordStore::ResetToDefaults()
         {L"alpha", L"调整当前窗口透明度（如 alpha 80）", ActionKind::Builtin, L"win_alpha", true},
         {L"bright", L"调整外接显示器硬件亮度（0-100）", ActionKind::Builtin, L"monitor_bright", true},
         {L"click", L"鼠标连点器开关（Ctrl+Alt+D，支持 click 50 / right / off）", ActionKind::Builtin, L"auto_clicker", true},
+        {L"timer", L"番茄专注倒计时（如 timer 25 / timer 5 喝水 / timer off）", ActionKind::Builtin, L"focus_timer", true},
+        {L"mute", L"系统音量静音 / 取消静音", ActionKind::Builtin, L"media_mute", true},
+        {L"play", L"全局媒体播放 / 暂停", ActionKind::Builtin, L"media_play", true},
+        {L"nexttrack", L"全局媒体下一曲", ActionKind::Builtin, L"media_next", true},
         {L"g", L"Google 搜索", ActionKind::Url, L"https://www.google.com/search?q={q}", true},
         {L"gh", L"GitHub 搜索", ActionKind::Url, L"https://github.com/search?q={q}", true},
         {L"b", L"Bilibili 搜索", ActionKind::Url, L"https://search.bilibili.com/all?keyword={q}", true}
@@ -418,7 +427,7 @@ bool HotwordStore::LoadFromFile(const std::wstring& path)
             parsed.push_back(std::move(e));
         }
         const int schemaVersion = doc.value("SchemaVersion", 1);
-        if (schemaVersion < 3)
+        if (schemaVersion < 4)
         {
             for (const auto& def : GetV2AddedBuiltinHotwords())
             {
@@ -452,7 +461,7 @@ bool HotwordStore::SaveToFile(const std::wstring& path) const
         });
     }
     Json doc = {
-        {"SchemaVersion", 3},
+        {"SchemaVersion", 4},
         {"Hotwords", arr}
     };
     std::wstring err;
@@ -604,6 +613,15 @@ CalcResult EvaluateInlineCalculator(const std::wstring& rawQuery)
             res.displayValue = u;
             return res;
         }
+        if (lower == L"pwd" || lower == L"pass" || lower == L"password")
+        {
+            const std::wstring p = GenerateSecurePassword(16);
+            res.valid = !p.empty();
+            res.expression = L"高熵随机密码 (16位 · BCryptGenRandom)";
+            res.copyValue = p;
+            res.displayValue = p;
+            return res;
+        }
         if (lower == L"json")
         {
             const std::wstring clip = ReadTextFromClipboard(nullptr);
@@ -692,6 +710,50 @@ CalcResult EvaluateInlineCalculator(const std::wstring& rawQuery)
                         res.displayValue = h;
                         return res;
                     }
+                }
+                if (cmd == L"pwd" || cmd == L"pass" || cmd == L"password")
+                {
+                    int len = 16;
+                    try { len = std::stoi(Trim(arg)); } catch (...) { len = 16; }
+                    len = std::clamp(len, 8, 64);
+                    const std::wstring p = GenerateSecurePassword(len);
+                    if (!p.empty())
+                    {
+                        res.valid = true;
+                        res.expression = L"高熵随机密码 (" + std::to_wstring(len) + L"位)";
+                        res.copyValue = p;
+                        res.displayValue = p;
+                        return res;
+                    }
+                }
+                if (cmd == L"upper")
+                {
+                    std::wstring up = arg;
+                    std::transform(up.begin(), up.end(), up.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towupper(ch)); });
+                    res.valid = true;
+                    res.expression = L"转大写 (UPPERCASE)";
+                    res.copyValue = up;
+                    res.displayValue = up;
+                    return res;
+                }
+                if (cmd == L"lower")
+                {
+                    const std::wstring lo = ToLower(arg);
+                    res.valid = true;
+                    res.expression = L"转小写 (lowercase)";
+                    res.copyValue = lo;
+                    res.displayValue = lo;
+                    return res;
+                }
+                if (cmd == L"len" || cmd == L"count")
+                {
+                    const size_t chars = arg.size();
+                    const size_t bytes = llp::persistence::WideToUtf8(arg).size();
+                    res.valid = true;
+                    res.expression = L"字符与字节长度统计";
+                    res.copyValue = std::to_wstring(chars);
+                    res.displayValue = std::to_wstring(chars) + L" 字符  ·  " + std::to_wstring(bytes) + L" 字节 (UTF-8)";
+                    return res;
                 }
             }
         }
@@ -940,6 +1002,129 @@ std::wstring GenerateUuidV4()
         guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3],
         guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7]);
     return buf;
+}
+
+std::wstring GenerateSecurePassword(int length)
+{
+    length = std::clamp(length, 8, 64);
+    static const wchar_t kCharset[] = L"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-+=";
+    constexpr size_t kPool = (sizeof(kCharset) / sizeof(wchar_t)) - 1;
+
+    std::vector<unsigned char> rnd(static_cast<size_t>(length), 0);
+    bool gotCrypto = false;
+    HMODULE mod = LoadLibraryW(L"bcrypt.dll");
+    if (mod)
+    {
+        using GenRandomFn = LONG(WINAPI*)(PVOID, PUCHAR, ULONG, ULONG);
+        auto fn = reinterpret_cast<GenRandomFn>(GetProcAddress(mod, "BCryptGenRandom"));
+        if (fn && fn(nullptr, rnd.data(), static_cast<ULONG>(rnd.size()), 0x00000002 /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) >= 0)
+        {
+            gotCrypto = true;
+        }
+        FreeLibrary(mod);
+    }
+    if (!gotCrypto)
+    {
+        ULONGLONG seed = GetTickCount64() ^ reinterpret_cast<uintptr_t>(&length);
+        for (size_t i = 0; i < rnd.size(); ++i)
+        {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            rnd[i] = static_cast<unsigned char>((seed >> 32) & 0xFF);
+        }
+    }
+    std::wstring out;
+    out.reserve(static_cast<size_t>(length));
+    for (unsigned char b : rnd) out.push_back(kCharset[b % kPool]);
+    return out;
+}
+
+std::vector<ProcessEntry> EnumerateKillableProcesses(const std::wstring& query)
+{
+    struct MemCounters
+    {
+        DWORD cb;
+        DWORD PageFaultCount;
+        SIZE_T PeakWorkingSetSize;
+        SIZE_T WorkingSetSize;
+        SIZE_T QuotaPeakPagedPoolUsage;
+        SIZE_T QuotaPagedPoolUsage;
+        SIZE_T QuotaPeakNonPagedPoolUsage;
+        SIZE_T QuotaNonPagedPoolUsage;
+        SIZE_T PagefileUsage;
+        SIZE_T PeakPagefileUsage;
+    };
+    using GetMemFn = BOOL(WINAPI*)(HANDLE, MemCounters*, DWORD);
+    GetMemFn fnGetMem = reinterpret_cast<GetMemFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32GetProcessMemoryInfo"));
+    HMODULE psapiMod = nullptr;
+    if (!fnGetMem)
+    {
+        psapiMod = LoadLibraryW(L"psapi.dll");
+        if (psapiMod) fnGetMem = reinterpret_cast<GetMemFn>(GetProcAddress(psapiMod, "GetProcessMemoryInfo"));
+    }
+
+    const DWORD selfPid = GetCurrentProcessId();
+    const std::wstring qLower = ToLower(Trim(query));
+    std::vector<ProcessEntry> list;
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE)
+    {
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe))
+        {
+            do
+            {
+                if (pe.th32ProcessID <= 4 || pe.th32ProcessID == selfPid) continue;
+                const std::wstring name(pe.szExeFile);
+                const std::wstring nameLower = ToLower(name);
+                // Protect critical Windows kernel/session processes
+                if (nameLower == L"system" || nameLower == L"registry" || nameLower == L"smss.exe" ||
+                    nameLower == L"csrss.exe" || nameLower == L"wininit.exe" || nameLower == L"services.exe" ||
+                    nameLower == L"lsass.exe" || nameLower == L"svchost.exe" || nameLower == L"dwm.exe")
+                {
+                    continue;
+                }
+                if (!qLower.empty() && nameLower.find(qLower) == std::wstring::npos) continue;
+
+                double memMb = 0.0;
+                HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pe.th32ProcessID);
+                if (!hProc) hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                if (hProc)
+                {
+                    if (fnGetMem)
+                    {
+                        MemCounters mc{};
+                        mc.cb = sizeof(mc);
+                        if (fnGetMem(hProc, &mc, sizeof(mc)))
+                        {
+                            memMb = static_cast<double>(mc.WorkingSetSize) / (1024.0 * 1024.0);
+                        }
+                    }
+                    CloseHandle(hProc);
+                }
+                list.push_back({pe.th32ProcessID, name, memMb});
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+    if (psapiMod) FreeLibrary(psapiMod);
+
+    std::sort(list.begin(), list.end(), [](const ProcessEntry& a, const ProcessEntry& b) {
+        return a.memoryMb > b.memoryMb;
+    });
+    if (list.size() > 14) list.resize(14);
+    return list;
+}
+
+bool TerminateProcessById(DWORD pid)
+{
+    if (pid <= 4 || pid == GetCurrentProcessId()) return false;
+    HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+    if (!hProc) return false;
+    const BOOL ok = TerminateProcess(hProc, 1);
+    CloseHandle(hProc);
+    return ok != FALSE;
 }
 
 std::wstring Base64EncodeUtf8(const std::wstring& text)

@@ -49,9 +49,20 @@ struct WindowEntry
     std::wstring processName;
 };
 
+struct ProcessEntry
+{
+    DWORD pid = 0;
+    std::wstring name;
+    double memoryMb = 0.0;
+};
+
 // Enumerates visible top-level application windows matching query (for Spotlight 'w ' switcher).
 std::vector<WindowEntry> EnumerateSwitchableWindows(const std::wstring& query, HWND excludeHwnd = nullptr);
 bool ActivateWindow(HWND hwnd);
+
+// Enumerates user-level running processes sorted by memory descending (for Spotlight 'kill ' killer).
+std::vector<ProcessEntry> EnumerateKillableProcesses(const std::wstring& query);
+bool TerminateProcessById(DWORD pid);
 
 class HotwordStore
 {
@@ -106,6 +117,7 @@ std::wstring ReadTextFromClipboard(HWND owner);
 
 // Offline developer utilities (used by EvaluateInlineCalculator and unit tests).
 std::wstring GenerateUuidV4();
+std::wstring GenerateSecurePassword(int length = 16);
 std::wstring Base64EncodeUtf8(const std::wstring& text);
 bool Base64DecodeUtf8(const std::wstring& encoded, std::wstring& outText);
 std::wstring UrlDecodeUtf8(const std::wstring& encoded);

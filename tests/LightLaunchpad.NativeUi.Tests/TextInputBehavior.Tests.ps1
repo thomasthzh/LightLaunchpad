@@ -17,6 +17,7 @@ $llpGeometryPath = Join-Path $llpTempRoot 'text-input-geometry.json'
 $llpProcess = $null
 $llpOriginalClipboard = $null
 $llpClipboardCaptured = $false
+$llpMouseEvidence = [System.Collections.Generic.List[object]]::new()
 
 function Assert-Equal {
     param([object]$Expected, [object]$Actual, [string]$Message)
@@ -57,6 +58,37 @@ function Send-LlpControlKey {
     param([IntPtr]$Window, [UInt16]$Key)
     Assert-True ([LightLaunchpadTextProbeNative]::SendControlKey($Window, $Key)) "Failed to deliver Ctrl+$([char]$Key) to the NativeUi text probe."
     Start-Sleep -Milliseconds 30
+}
+
+function Save-LlpMouseEvidence {
+    param([string]$Stage)
+    $llpClientRect = [LightLaunchpadTextProbeNative+RECT]::new()
+    Assert-True ([LightLaunchpadTextProbeNative]::GetClientRect($llpWindow, [ref]$llpClientRect)) 'Could not read the live NativeUi client geometry.'
+    $llpMouseSelection = @($llpText.GetSelection())
+    $llpDocument = $llpText.DocumentRange
+    $llpMouseEvidence.Add([ordered]@{
+        stage = $Stage
+        geometry = $llpGeometry
+        client = $llpClientRect
+        value = $llpValue.Current.Value
+        selection = @($llpMouseSelection | ForEach-Object { $_.GetText(-1) })
+        selectionEndpoints = @($llpMouseSelection | ForEach-Object {
+            $llpPrefix = $llpDocument.Clone()
+            $llpPrefix.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $_, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
+            $llpSelectionStart = $llpPrefix.GetText(-1).Length
+            $llpPrefix.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $_, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End)
+            [ordered]@{
+                start = $llpSelectionStart
+                end = $llpPrefix.GetText(-1).Length
+            }
+        })
+    })
+    if (-not [string]::IsNullOrWhiteSpace($EvidenceDirectory)) {
+        $llpEvidenceRoot = [System.IO.Path]::GetFullPath($EvidenceDirectory)
+        New-Item -ItemType Directory -Force -Path $llpEvidenceRoot | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $llpEvidenceRoot 'text-input-mouse.json'), ($llpMouseEvidence | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+    }
+    return $llpClientRect
 }
 
 function Save-LlpWindowEvidence {
@@ -181,7 +213,7 @@ public static class LightLaunchpadTextProbeNative {
         $llpProcess = Start-Process -FilePath $llpExecutable -ArgumentList @(
             '--text-input-probe-file', $llpProbePath,
             '--text-input-ready-file', $llpGeometryPath
-        ) -PassThru
+        ) -PassThru -WindowStyle Hidden
     }
     finally {
         $env:APPDATA = $llpPriorAppData
@@ -235,16 +267,34 @@ public static class LightLaunchpadTextProbeNative {
     Assert-Equal ' beta' $llpValue.Current.Value 'Home/Delete did not edit at the caret.'
 
     $llpValue.SetValue('mouse')
+    $llpMouseClient = Save-LlpMouseEvidence 'before-click'
+    Assert-Equal 'mouse' $llpValue.Current.Value 'The mouse positioning fixture lost its text before the click.'
     $llpTextLeft = [int]$llpGeometry.scene.searchText.left
     $llpTextRight = [int]$llpGeometry.scene.searchText.right
     $llpSearchMiddleY = ([int]$llpGeometry.scene.searchText.top + [int]$llpGeometry.scene.searchText.bottom) / 2
+    Assert-True ($llpTextRight -gt $llpTextLeft -and [int]$llpGeometry.scene.searchText.bottom -gt [int]$llpGeometry.scene.searchText.top) 'NativeUi published an empty search-text hit rectangle.'
+    Assert-True ($llpTextLeft -ge $llpMouseClient.Left -and $llpTextRight -le $llpMouseClient.Right -and [int]$llpGeometry.scene.searchText.top -ge $llpMouseClient.Top -and [int]$llpGeometry.scene.searchText.bottom -le $llpMouseClient.Bottom) 'The published search-text hit rectangle is outside the live NativeUi client.'
     $llpStartPoint = [IntPtr](($llpTextLeft + 1) -bor ([int]$llpSearchMiddleY -shl 16))
     $llpEndPoint = [IntPtr](($llpTextRight - 1) -bor ([int]$llpSearchMiddleY -shl 16))
-    [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0201, [UIntPtr]::Zero, $llpStartPoint)
+    [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0201, [UIntPtr]::new([uint64]1), $llpStartPoint)
     [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0202, [UIntPtr]::Zero, $llpStartPoint)
+    $null = Save-LlpMouseEvidence 'after-click'
+    Assert-Equal 'mouse' $llpValue.Current.Value 'Mouse positioning changed the text before insertion.'
+    $llpClickSelection = @($llpText.GetSelection())
+    Assert-Equal 1 $llpClickSelection.Count 'Mouse positioning did not expose one caret selection.'
+    Assert-Equal '' $llpClickSelection[0].GetText(-1) 'Mouse positioning did not collapse the text selection.'
+    Assert-Equal 0 ($llpClickSelection[0].CompareEndpoints([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start, $llpText.DocumentRange, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)) 'Mouse positioning did not place the caret at the document start.'
+
+    # Captured movement after button release is not a drag, even before the UP is dispatched.
+    # Keep the ordinary click assertions above and the genuine button-held drag below.
+    [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0201, [UIntPtr]::new([uint64]1), $llpStartPoint)
+    [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0200, [UIntPtr]::Zero, $llpEndPoint)
+    $null = Save-LlpMouseEvidence 'after-no-button-move'
+    [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0202, [UIntPtr]::Zero, $llpEndPoint)
     [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0102, [UIntPtr]::new([uint64][char]'S'), [IntPtr]::Zero)
+    $null = Save-LlpMouseEvidence 'after-insertion'
     Assert-Equal 'Smouse' $llpValue.Current.Value 'Mouse positioning did not move the caret to the start of text.'
-    [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0201, [UIntPtr]::Zero, $llpStartPoint)
+    [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0201, [UIntPtr]::new([uint64]1), $llpStartPoint)
     [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0200, [UIntPtr]::new([uint64]1), $llpEndPoint)
     [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0202, [UIntPtr]::Zero, $llpEndPoint)
     [void][LightLaunchpadTextProbeNative]::SendMessage($llpWindow, 0x0102, [UIntPtr]::new([uint64][char]'D'), [IntPtr]::Zero)

@@ -205,10 +205,10 @@ bool TextBuffer::Redo()
     return true;
 }
 
-void TextBuffer::BeginComposition()
+void TextBuffer::BeginComposition(bool preserveCommittedLegacyText)
 {
     if (composing_) return;
-    suppressedLegacyImeText_.clear();
+    if (!preserveCommittedLegacyText) suppressedLegacyImeText_.clear();
     composing_ = true;
     compositionStart_ = SelectionStart();
     compositionEnd_ = SelectionEnd();

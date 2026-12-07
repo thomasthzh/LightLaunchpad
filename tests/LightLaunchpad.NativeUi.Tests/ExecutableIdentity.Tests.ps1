@@ -248,17 +248,30 @@ try {
         (Join-Path $llpSpoofWorkingDirectory 'libuiautomationcore.a'),
         'not-an-import-library',
         [System.Text.UTF8Encoding]::new($false))
-    $llpStrawberryBin = 'C:\Strawberry\c\bin'
-    if (-not (Test-Path -LiteralPath (Join-Path $llpStrawberryBin 'g++.exe') -PathType Leaf)) {
-        throw "The incomplete Strawberry compiler fixture is unavailable at $llpStrawberryBin."
+    $llpFakeCompilerBin = Join-Path $llpTempRoot 'incomplete-toolchain'
+    New-Item -ItemType Directory -Path $llpFakeCompilerBin | Out-Null
+    $llpFakeCompilerSource = Join-Path $llpFakeCompilerBin 'compiler.cpp'
+    [IO.File]::WriteAllText($llpFakeCompilerSource, @'
+#include <cstdio>
+#include <cstring>
+int main(int argc, char** argv) {
+    const char* prefix = "-print-file-name=";
+    if (argc == 2 && std::strncmp(argv[1], prefix, std::strlen(prefix)) == 0) {
+        std::puts(argv[1] + std::strlen(prefix)); return 0;
     }
+    return 99;
+}
+'@)
+    & g++ $llpFakeCompilerSource -static -o (Join-Path $llpFakeCompilerBin 'g++.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not compile the incomplete-toolchain fixture.' }
+    Copy-Item -LiteralPath (Join-Path $llpFakeCompilerBin 'g++.exe') -Destination (Join-Path $llpFakeCompilerBin 'windres.exe')
     $llpGitDirectory = Split-Path -Parent (Get-Command git.exe -ErrorAction Stop).Source
     $llpSystem32 = Join-Path $env:SystemRoot 'System32'
     $llpPriorPath = $env:PATH
     $llpPriorLocation = Get-Location
     $llpIncompleteToolchainRejected = $false
     try {
-        $env:PATH = @($llpStrawberryBin, $llpGitDirectory, $llpSystem32) -join ';'
+        $env:PATH = @($llpFakeCompilerBin, $llpGitDirectory, $llpSystem32) -join ';'
         Set-Location -LiteralPath $llpSpoofWorkingDirectory
         try {
             & (Join-Path $llpRepoRoot 'tools\build-native-ui.ps1') `
@@ -278,7 +291,7 @@ try {
         $env:PATH = $llpPriorPath
     }
     if (-not $llpIncompleteToolchainRejected) {
-        throw 'NativeUi build did not reject the incomplete Strawberry toolchain before compile/link.'
+        throw 'NativeUi build did not reject the incomplete toolchain before compile/link.'
     }
     if (Test-Path -LiteralPath (Join-Path $llpSpoofOutputDirectory 'LightLaunchpad.NativeUi.exe') -PathType Leaf) {
         throw 'Incomplete toolchain probe unexpectedly produced a NativeUi EXE.'
@@ -355,6 +368,11 @@ try {
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\LightLaunchpad.Version.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\LightLaunchpad.Version.h')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\AdaptiveEnvironment.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\AdaptiveEnvironment.cpp')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\AdaptiveEnvironment.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\AdaptiveEnvironment.h')
+    Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\BackdropBlur.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\BackdropBlur.cpp')
+    Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\BackdropBlur.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\BackdropBlur.h')
+    foreach ($llpOpticalFile in @('GlassOptics.cpp', 'GlassOptics.h', 'GlassOptics.hlsl', 'GlassOpticsShader.h', 'BackdropCaptureRegion.h', 'PhysicalCaptureRegion.h', 'BlurPlan.h', 'SpotlightAlpha.cpp', 'SpotlightAlpha.h')) {
+        Copy-Item -LiteralPath (Join-Path $llpRepoRoot "src\LightLaunchpad.NativeUi\$llpOpticalFile") -Destination (Join-Path $llpCleanSourceRoot "src\LightLaunchpad.NativeUi\$llpOpticalFile")
+    }
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\MaterialRenderer.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\MaterialRenderer.cpp')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\MaterialRenderer.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\MaterialRenderer.h')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\MotionTimeline.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\MotionTimeline.cpp')
@@ -362,6 +380,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\Persistence.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\Persistence.cpp')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\Persistence.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\Persistence.h')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\Catalog.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\Catalog.cpp')
+    Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\HistoryPersistence.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\HistoryPersistence.cpp')
+    Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\HistoryPersistence.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\HistoryPersistence.h')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\Catalog.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\Catalog.h')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\ShellBroker.cpp') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\ShellBroker.cpp')
     Copy-Item -LiteralPath (Join-Path $llpRepoRoot 'src\LightLaunchpad.NativeUi\ShellBroker.h') -Destination (Join-Path $llpCleanSourceRoot 'src\LightLaunchpad.NativeUi\ShellBroker.h')

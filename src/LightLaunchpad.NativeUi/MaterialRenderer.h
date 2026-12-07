@@ -17,6 +17,15 @@
 
 namespace llp::material
 {
+inline constexpr float TextHaloRadiusDip = 0.875f;
+inline constexpr float FocusRimWidthDip = 1.5f;
+inline constexpr float FocusHaloWidthDip = 3.0f;
+// Native high-fidelity focus strokes round to physical pixels. Hit/lens bounds
+// are unchanged; these values also bind actual raster evidence metadata.
+int ResolveFocusRimWidthPx(int dpi);
+int ResolveFocusHaloWidthPx(int dpi);
+float ResolveFocusRasterOffsetPx(int dpi);
+
 struct PixelRect
 {
     int left = 0;
@@ -128,6 +137,38 @@ struct AuxiliaryVisual
     bool focused = false;
 };
 
+struct InkStyle
+{
+    llp::adaptive::Color foreground;
+    bool haloEnabled = true;
+};
+
+struct CaptionInkStyle
+{
+    llp::geometry::Rect bounds;
+    InkStyle ink;
+};
+
+// Actual styles from the last successful material/scene commit, not the host's
+// theme policy. Captions have the same order and original bounds as scene.items.
+struct ContentPresentationEvidence
+{
+    bool valid = false;
+    std::uint64_t revision = 0;
+    std::uint64_t sceneGeneration = 0;
+    std::uint64_t desktopFrameIdentity = 0;
+    std::uint64_t luminanceFrameIdentity = 0;
+    bool luminanceValid = false;
+    InkStyle search;
+    InkStyle focusRim;
+    InkStyle auxiliaryText;
+    InkStyle auxiliaryRim;
+    llp::geometry::Rect auxiliaryBounds;
+    std::wstring auxiliaryLabel;
+    bool auxiliaryFocused = false;
+    std::vector<CaptionInkStyle> captions;
+};
+
 struct SceneSnapshot
 {
     std::uint64_t generation = 0;
@@ -149,6 +190,16 @@ struct MotionVisual
     float contentOpacity = 1.0f;
 };
 
+// Upright surface pixels. This only changes the optical material; compositor
+// motion and the crisp scene surfaces keep their existing independent paths.
+struct LightingVisual
+{
+    float pointerX = 0.0f;
+    float pointerY = 0.0f;
+    float interactionStrength = 0.0f;
+    bool hasPointer = false;
+};
+
 struct ShowRequest
 {
     HWND window = nullptr;
@@ -157,6 +208,9 @@ struct ShowRequest
     int dpi = 96;
     llp::adaptive::Policy policy;
     bool developmentEvidence = false;
+    // Stable upper bound from the host's supported layout settings. Zero keeps
+    // full-source capture for non-host/test requests with no geometry contract.
+    int maximumChildSizePx = 0;
     FailureReason forcedFailure = FailureReason::None;
     UINT statusMessage = 0;
     std::uint64_t activation = 0;
@@ -165,6 +219,9 @@ struct ShowRequest
     bool developmentComposeLifetimeProbe = false;
     bool developmentRecoverAfterAccessLoss = false;
     bool developmentFailAccessLossRebuild = false;
+#if defined(LLP_MATERIAL_TESTING)
+    bool testFailMotionOpacity = false;
+#endif
 };
 
 struct Diagnostics
@@ -181,6 +238,8 @@ struct Diagnostics
     std::uint64_t droppedScenes = 0;
     std::uint64_t deviceRebuilds = 0;
     std::uint64_t lastFrameIdentity = 0;
+    UINT desktopSourceWidth = 0, desktopSourceHeight = 0;
+    PixelRect desktopCopy;
     double firstFrameMs = 0.0;
     double frameP95Ms = 0.0;
     bool evidenceFrozen = false;
@@ -194,6 +253,8 @@ struct Diagnostics
     std::vector<std::wstring> presentedItemSourcePaths;
     std::uint64_t committedActivation = 0;
     std::uint64_t presentedSceneGeneration = 0;
+    std::uint64_t presentedDesktopFrameIdentity = 0;
+    ContentPresentationEvidence contentPresentation;
     bool evidenceBaselineCaptured = false;
     std::uint64_t evidenceBaselineDesktopHash = 0;
     std::uint64_t evidenceBaselineFrameIdentity = 0;
@@ -213,9 +274,21 @@ struct Diagnostics
     bool composeLifetimeProbeEntered = false;
     bool composeLifetimeProbeCompleted = false;
     bool composeSceneExpiredDuringHide = false;
+    bool workerCleanupComplete = false;
+    std::uint64_t workerCleanupActivation = 0;
     std::uint64_t diagnosticsCaptureStepStringCopies = 0;
     std::uint64_t diagnosticsCaptureStepVectorCopies = 0;
 };
+
+// HWND visibility alone does not exclude a reopen which is still prewarming.
+inline bool CanFinalizeHiddenWorkerCleanup(const Diagnostics& diagnostics,
+    std::uint64_t requestedActivation, bool windowVisible, bool targetVisible)
+{
+    return !windowVisible && !targetVisible
+        && diagnostics.state == LifecycleState::Hidden
+        && diagnostics.workerCleanupComplete
+        && diagnostics.workerCleanupActivation == requestedActivation;
+}
 
 class LatestSceneSlot
 {
@@ -235,9 +308,10 @@ public:
     ~MaterialRenderer();
     MaterialRenderer(const MaterialRenderer&) = delete;
     MaterialRenderer& operator=(const MaterialRenderer&) = delete;
-    void Show(ShowRequest request);
+    void Show(ShowRequest request, MotionVisual initialMotion = {});
     void Submit(std::shared_ptr<const SceneSnapshot> scene);
     void SetMotion(MotionVisual motion);
+    void SetLighting(LightingVisual lighting);
     void Rebuild(ShowRequest request);
     void Hide();
     void Shutdown();
@@ -251,6 +325,12 @@ public:
 #if defined(LLP_MATERIAL_TESTING)
     void ApplyEvidenceCandidateResultForTest(int result);
     bool EvidencePreparationActiveForTest() const;
+    std::array<int, 2> MotionOperationCountsForTest() const;
+    bool WaitUntilLiveOrFallbackForTest(std::uint32_t timeoutMs) const;
+    void ArmWorkerBarrierForTest(int stage);
+    bool WaitWorkerBarrierForTest(int stage, std::uint32_t timeoutMs) const;
+    void ReleaseWorkerBarrierForTest(int stage);
+    bool WaitUntilWorkerCleanupForTest(std::uint32_t timeoutMs) const;
 #endif
 
 private:
@@ -262,6 +342,7 @@ PixelRect MapWindowCrop(PixelRect outputDesktop, PixelRect windowDesktop, Output
 float PixelsToDip(float pixels, int dpi);
 SearchSample ComputeSearchSample(DipRect bounds, float destinationXDip, float destinationYDip, int dpi, bool reducedMotion);
 MaterialTone ResolveMaterialTone(float relativeLuminance, bool darkMode);
+llp::adaptive::Color ResolveFocusRimColor(const llp::adaptive::Policy& policy);
 LifecycleTransition AdvanceLifecycle(LifecycleState state, LifecycleEvent event, bool rebuildAlreadyUsed);
 
 // Host cache design: key `(reinterpret_cast<std::uintptr_t>(icon), sizePx)`, value `weak_ptr<const IconRaster>`, host clears map with existing icon/DPI resource resets.

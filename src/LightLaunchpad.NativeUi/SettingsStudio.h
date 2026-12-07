@@ -46,7 +46,7 @@ struct SettingsViewModel
     int catalogItemCount = 0;
     std::wstring dataDirectory;
     std::wstring statusMessage;
-    std::wstring versionLabel = L"V1.13";
+    std::wstring versionLabel = L"V2.0";
 };
 
 struct SettingsCallbacks

@@ -143,6 +143,25 @@ void TestCompositionCancelRestoresSelectionAndResetIsClean()
     Pass("TextInput_CancelsCompositionAndResetsWithoutStaleState");
 }
 
+void TestCommittedResultCanContinueCompositionBeforeLegacyCharacters()
+{
+    TextBuffer buffer;
+    buffer.Reset(L"");
+    buffer.BeginComposition();
+    buffer.UpdateComposition(L"ni", 2);
+    Require(buffer.CommitComposition(L"你"), "First IME result was rejected.");
+    buffer.BeginComposition(true);
+    buffer.UpdateComposition(L"hao", 2);
+    Require(!buffer.HandleLegacyImeCharacter(L'你'), "Legacy IME result was inserted twice.");
+    Require(buffer.IsComposing(), "Suppressing the prior result cancelled the new composition.");
+    RequireEqual(L"你hao", buffer.DisplayText(), "Continued composition lost its committed prefix.");
+    Require(buffer.DisplayCaret() == 3, "Continued composition caret did not update.");
+    Require(buffer.CommitComposition(L"好"), "Second IME result was rejected.");
+    Require(!buffer.HandleLegacyImeCharacter(L'好'), "Second legacy result was inserted twice.");
+    RequireEqual(L"你好", buffer.Text(), "Combined result/composition changed committed text.");
+    Pass("TextInput_ContinuesCompositionWithoutDuplicateLegacyResults");
+}
+
 void TestEditLatencyStaysWithinInputBudget()
 {
     TextBuffer buffer;
@@ -177,9 +196,10 @@ int main()
         TestClipboardPrimitivesAndUndoRedo();
         TestImeCompositionAndDuplicateSuppression();
         TestCompositionCancelRestoresSelectionAndResetIsClean();
+        TestCommittedResultCanContinueCompositionBeforeLegacyCharacters();
         TestEditLatencyStaysWithinInputBudget();
-        std::cout << passed << "/7 tests passed\n";
-        return passed == 7 ? 0 : 1;
+        std::cout << passed << "/8 tests passed\n";
+        return passed == 8 ? 0 : 1;
     }
     catch (const std::exception& exception)
     {

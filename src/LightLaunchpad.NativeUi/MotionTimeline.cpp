@@ -9,6 +9,8 @@ namespace
 {
 constexpr double VisibilityOffsetDip = 10.0;
 constexpr double MaxFocusScale = 1.015;
+constexpr double OpticalPressDownMs = 70.0;
+constexpr double OpticalPressUpMs = 100.0;
 
 double Clamp01(double value)
 {
@@ -71,18 +73,21 @@ MotionTimeline::MotionTimeline(bool reducedMotion)
 void MotionTimeline::SetReducedMotion(bool reducedMotion)
 {
     reducedMotion_ = reducedMotion;
+    if (reducedMotion_) opticalPress_.SetInstant(0.0, 0.0);
 }
 
 void MotionTimeline::Reset(bool visible, double nowMs)
 {
     visibility_.SetInstant(visible ? 1.0 : 0.0, nowMs);
     focus_.SetInstant(visible ? 1.0 : 0.0, nowMs);
+    opticalPress_.SetInstant(0.0, nowMs);
     pressStartMs_ = nowMs;
     pressActive_ = false;
 }
 
 void MotionTimeline::SetVisible(bool visible, double nowMs)
 {
+    if (!visible) opticalPress_.SetInstant(0.0, nowMs);
     const double duration = VisibilityDurationMs(visible) * 1.0;
     visibility_.Start(visible ? 1.0 : 0.0, nowMs, duration);
 }
@@ -98,11 +103,24 @@ void MotionTimeline::Press(double nowMs)
     pressActive_ = true;
 }
 
+void MotionTimeline::SetOpticalPress(bool held, double nowMs)
+{
+    if (reducedMotion_ || !TargetVisible())
+    {
+        opticalPress_.SetInstant(0.0, nowMs);
+        return;
+    }
+    const double target = held ? 1.0 : 0.0;
+    if (opticalPress_.to == target) return;
+    opticalPress_.Start(target, nowMs, held ? OpticalPressDownMs : OpticalPressUpMs);
+}
+
 Frame MotionTimeline::Sample(double nowMs) const
 {
     Frame frame;
     frame.opacity = visibility_.Sample(nowMs);
     frame.focus = focus_.Sample(nowMs);
+    frame.opticalPress = opticalPress_.Sample(nowMs);
     frame.targetVisible = visibility_.to >= 0.5;
     const double pressDuration = PressDurationMs();
     if (pressActive_ && nowMs < pressStartMs_ + pressDuration)
@@ -128,6 +146,7 @@ Frame MotionTimeline::Sample(double nowMs) const
         1.0);
     frame.active = visibility_.IsActive(nowMs)
         || focus_.IsActive(nowMs)
+        || opticalPress_.IsActive(nowMs)
         || (pressActive_ && nowMs < pressStartMs_ + pressDuration);
     return frame;
 }

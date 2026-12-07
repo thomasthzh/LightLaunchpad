@@ -1,11 +1,11 @@
 #pragma once
 
 #ifndef LLP_VERSION_MAJOR
-#define LLP_VERSION_MAJOR 1
+#define LLP_VERSION_MAJOR 2
 #endif
 
 #ifndef LLP_VERSION_MINOR
-#define LLP_VERSION_MINOR 11
+#define LLP_VERSION_MINOR 0
 #endif
 
 #ifndef LLP_VERSION_PATCH
@@ -21,15 +21,15 @@
 #endif
 
 #ifndef LLP_FILE_VERSION_STRING
-#define LLP_FILE_VERSION_STRING "1.11.0.0"
+#define LLP_FILE_VERSION_STRING "2.0.0.0"
 #endif
 
 #ifndef LLP_BUILD_VERSION_STRING
-#define LLP_BUILD_VERSION_STRING "1.11.0-dev+unknown"
+#define LLP_BUILD_VERSION_STRING "2.0.0"
 #endif
 
 #ifndef LLP_BUILD_VERSION_WIDE
-#define LLP_BUILD_VERSION_WIDE L"1.11.0-dev+unknown"
+#define LLP_BUILD_VERSION_WIDE L"2.0.0"
 #endif
 
 #ifndef LLP_BUILD_COMMIT_STRING

@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cwctype>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -871,7 +872,51 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     {
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        if (wParam == VK_ESCAPE) { HideClipboardOverlay(); return 0; }
+        if (wParam == VK_ESCAPE)
+        {
+            if (!s->searchText.empty())
+            {
+                s->searchText.clear();
+                s->scrollY = 0.0f;
+                s->selectedIndex = 0;
+                RefreshQuery(s);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            HideClipboardOverlay();
+            return 0;
+        }
+        if (ctrl && shift && wParam == 'C' && s->selectedIndex >= 0 && s->selectedIndex < static_cast<int>(s->visibleItems.size()))
+        {
+            const auto& item = s->visibleItems[static_cast<size_t>(s->selectedIndex)];
+            std::wstring clean = item.text.empty() ? item.preview : item.text;
+            size_t b = 0;
+            while (b < clean.size() && std::iswspace(clean[b])) ++b;
+            size_t e = clean.size();
+            while (e > b && std::iswspace(clean[e - 1])) --e;
+            clean = clean.substr(b, e - b);
+            if (!clean.empty())
+            {
+                if (OpenClipboard(hwnd))
+                {
+                    EmptyClipboard();
+                    const size_t bytes = (clean.size() + 1) * sizeof(wchar_t);
+                    if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes))
+                    {
+                        if (void* dst = GlobalLock(mem))
+                        {
+                            memcpy(dst, clean.c_str(), bytes);
+                            GlobalUnlock(mem);
+                            SetClipboardData(CF_UNICODETEXT, mem);
+                        }
+                        else GlobalFree(mem);
+                    }
+                    CloseClipboard();
+                }
+            }
+            HideClipboardOverlay();
+            return 0;
+        }
         if (wParam == VK_DOWN && !s->visibleItems.empty())
         {
             s->selectedIndex = std::min(static_cast<int>(s->visibleItems.size()) - 1, s->selectedIndex + 1);

@@ -1565,15 +1565,15 @@ void PaintStudio(StudioState* s)
         cb.SliderRow("glassTint", y + 60.0f, 60.0f,
             zh ? L"玻璃表面着色浓度" : L"Surface tint density",
             zh ? L"控制玻璃底色遮罩浓度，默认 2%" : L"Controls subtle glass tint opacity (default 2%)",
-            s->vm.glassTintPercent, 0, 40, std::to_wstring(s->vm.glassTintPercent) + L"%");
+            s->vm.glassTintPercent, 0, 60, std::to_wstring(s->vm.glassTintPercent) + L"%");
         cb.SliderRow("glassRefraction", y + 120.0f, 60.0f,
             zh ? L"边缘液态弯月折射宽度" : L"Edge refraction meniscus",
             zh ? L"窗口四周边缘的弧面光学折射带厚度，默认 30 px" : L"Curved edge refraction band (default 30 px)",
-            s->vm.glassRefractionPx, 0, 60, std::to_wstring(s->vm.glassRefractionPx) + L" px");
+            s->vm.glassRefractionPx, 0, 45, std::to_wstring(s->vm.glassRefractionPx) + L" px");
         cb.SliderRow("glassRim", y + 180.0f, 60.0f,
             zh ? L"双角高光边框亮度" : L"Dual-angle specular rim",
             zh ? L"左上与右下光学玻璃高光边缘强度，默认 95%" : L"Intensity of the twin diagonal glass rim highlights",
-            s->vm.glassRimPercent, 0, 150, std::to_wstring(s->vm.glassRimPercent) + L"%");
+            s->vm.glassRimPercent, 0, 120, std::to_wstring(s->vm.glassRimPercent) + L"%");
         cb.EndCard(240.0f);
 
         cb.SectionLabel(zh ? L"窗口尺寸与图标排版" : L"GEOMETRY & ICONS");
