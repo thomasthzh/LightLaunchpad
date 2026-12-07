@@ -1,4 +1,6 @@
 #include "SettingsStudio.h"
+#include "features/vault/VaultStore.h"
+#include "features/vault/VaultUiAndMonitor.h"
 
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -1715,6 +1717,33 @@ void PaintStudio(StudioState* s)
     }
     else if (pIdx == 6)
     {
+        auto& vs = llp::vault::VaultStore::Instance();
+        const bool vUnlocked = vs.IsUnlocked();
+        const bool vMaster = vs.RequiresMasterPassword();
+        const std::wstring vSummary = vUnlocked
+            ? (zh
+                ? (L"已解锁 · 已保存 " + std::to_wstring(vs.EntryCount()) + L" 条凭据 · " + (vMaster ? L"主密码 PBKDF2-310k" : L"Windows DPAPI 保护"))
+                : (L"Unlocked · " + std::to_wstring(vs.EntryCount()) + L" entries · " + (vMaster ? L"Master Password (PBKDF2 310k)" : L"Windows DPAPI")))
+            : (zh
+                ? (std::wstring(L"已锁定（内存密钥已清零）· ") + (vMaster ? L"主密码保护模式" : L"Windows DPAPI 保护模式"))
+                : (std::wstring(L"Locked (RAM scrubbed) · ") + (vMaster ? L"Master Password mode" : L"Windows DPAPI mode")));
+
+        cb.SectionLabel(zh ? L"本地加密密码库 · VAULT (AES-256-GCM)" : L"LOCAL ENCRYPTED PASSWORD VAULT (AES-256-GCM)");
+        cb.BeginCard(180.0f);
+        cb.ActionRow("vaultAdd", y, 60.0f,
+            zh ? L"新增网站 / QQ / 邮箱登录凭据" : L"Add Website / Desktop App Credential",
+            vSummary,
+            zh ? L"新增凭据" : L"Add Login", CardBuilder::ButtonStyle::Primary, 118.0f);
+        cb.ActionRow("vaultMaster", y + 60.0f, 60.0f,
+            zh ? L"主密码安全设置 (PBKDF2-HMAC-SHA256)" : L"Master Password Security",
+            zh ? L"在 Windows DPAPI 免密与主密码双重加密之间随时切换（防截屏弹窗）" : L"Switch between Windows DPAPI and 310k-iter Master Password protection",
+            zh ? L"主密码设置" : L"Configure", CardBuilder::ButtonStyle::Secondary, 118.0f);
+        cb.ActionRow("vaultLockToggle", y + 120.0f, 60.0f,
+            vUnlocked ? (zh ? L"立即锁定密码库" : L"Lock Password Vault Now") : (zh ? L"解锁本地密码库" : L"Unlock Password Vault"),
+            zh ? L"锁屏或空闲 15 分钟自动擦除内存；Spotlight 输入 pw 可跨浏览器自动填充" : L"Auto-locks on Windows lock/15m idle; type 'pw ' in Spotlight to auto-type",
+            vUnlocked ? (zh ? L"立即锁定" : L"Lock Now") : (zh ? L"解锁" : L"Unlock"), CardBuilder::ButtonStyle::Secondary, 118.0f);
+        cb.EndCard(180.0f);
+
         cb.SectionLabel(zh ? L"数据与诊断" : L"DATA & DIAGNOSTICS");
         cb.BeginCard(120.0f);
         cb.ActionRow("openDataDir", y, 60.0f,
@@ -2132,6 +2161,37 @@ void HandleClick(StudioState* s, float x, float y)
                 s->statusText = zh
                     ? (L"已导入 " + std::to_wstring(imported) + L" 个快捷方式")
                     : (L"Imported " + std::to_wstring(imported) + L" shortcuts");
+            }
+            else if (hz.id == "vaultAdd")
+            {
+                if (llp::vault::ShowSaveCredentialDialog(s->hwnd, L"", L"", L""))
+                {
+                    s->statusIsError = false;
+                    s->statusText = zh ? L"登录凭据已 AES-256-GCM 加密保存" : L"Credential encrypted and saved";
+                }
+            }
+            else if (hz.id == "vaultMaster")
+            {
+                if (llp::vault::ShowSetMasterPasswordDialog(s->hwnd))
+                {
+                    s->statusIsError = false;
+                    s->statusText = zh ? L"密码库主密码安全模式已更新" : L"Vault master password setting updated";
+                }
+            }
+            else if (hz.id == "vaultLockToggle")
+            {
+                auto& vs = llp::vault::VaultStore::Instance();
+                if (vs.IsUnlocked())
+                {
+                    vs.Lock();
+                    s->statusIsError = false;
+                    s->statusText = zh ? L"密码库已锁定，内存密钥已安全擦除" : L"Vault locked and RAM scrubbed";
+                }
+                else if (llp::vault::EnsureVaultUnlockedInteractive(s->hwnd))
+                {
+                    s->statusIsError = false;
+                    s->statusText = zh ? L"密码库已解锁" : L"Vault unlocked";
+                }
             }
             else if (hz.id == "openDataDir" && s->callbacks.openDataDirectory)
             {
