@@ -10,7 +10,7 @@
     { id: 3, start: 10.0, end: 13.0, label: '04 · 液态取色器' },
     { id: 4, start: 13.0, end: 16.6, label: '05 · 连点器与系统套件' },
     { id: 5, start: 16.6, end: 19.4, label: '06 · 多维热力图' },
-    { id: 6, start: 19.4, end: 22.0, label: '07 · 4.03 MB 终场' }
+    { id: 6, start: 19.4, end: 22.0, label: '07 · 2.38 MB 终场' }
   ];
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -294,7 +294,7 @@
       this.logoReady = false;
       this.logoImg = new Image();
       this.logoImg.onload = () => { this.logoReady = true; };
-      this.logoImg.src = 'assets/logo.svg?v=1.14.1';
+      this.logoImg.src = 'assets/logo.svg?v=2.0.0';
 
       this.resize();
       window.addEventListener('resize', () => this.resize());
@@ -505,7 +505,7 @@
       drawAnamorphicFlare(ctx, VW * 0.5, 330, flare * 1.15);
 
       const capAlpha = invLerp(0.25, 0.7, lt) * (1 - invLerp(2.75, 3.15, lt));
-      drawCinemaOverlay(ctx, 'LIGHTLAUNCHPAD V1.14 · NATIVE C++', '轻若无物 · 一键唤醒全局效率中枢', capAlpha, 'bottom');
+      drawCinemaOverlay(ctx, 'LIGHTLAUNCHPAD V2.0 · NATIVE C++17', '轻若无物 · 液态玻璃 2.0 与跨浏览器加密密码库', capAlpha, 'bottom');
     }
 
     // SHOT 2: Hero Close-Up Liquid Glass Spotlight + Offline Dev Micro-Tools
@@ -981,7 +981,7 @@
       drawCinemaOverlay(ctx, '06 · MULTI-DIMENSIONAL LOCAL PRIVACY TELEMETRY', '多维键鼠热力图 · 空间点击星云 · 100% 本地零上传', invLerp(0.15, 0.45, lt) * (1 - invLerp(2.45, 2.75, lt)), 'bottom');
     }
 
-    // SHOT 7: 4.03 MB Hero Slam + Authentic Official Logo Convergence
+    // SHOT 7: 2.38 MB Hero Slam + Authentic Official Logo Convergence
     drawShot7Finale(ctx, lt) {
       const bg = ctx.createRadialGradient(VW * 0.5, VH * 0.45, 10, VW * 0.5, VH * 0.45, 760);
       bg.addColorStop(0, '#132242');
@@ -1005,7 +1005,7 @@
         tg.addColorStop(0, '#FFFFFF');
         tg.addColorStop(1, '#38BDF8');
         ctx.fillStyle = tg;
-        ctx.fillText('4.03 MB', 0, -14);
+        ctx.fillText('2.38 MB', 0, -14);
 
         ctx.font = '600 22px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#94A3B8';
@@ -1029,7 +1029,7 @@
 
         ctx.font = '500 21px "Microsoft YaHei UI", sans-serif';
         ctx.fillStyle = '#94A3B8';
-        ctx.fillText('Windows 原生液态玻璃启动台 · 单文件 4.03 MB · V1.14', VW * 0.5, 514);
+        ctx.fillText('Windows 原生液态玻璃启动台 · 单文件 2.38 MB · V2.0', VW * 0.5, 514);
         ctx.restore();
         drawAnamorphicFlare(ctx, VW * 0.5, 278, Math.sin(invLerp(0.0, 1.2, bt) * Math.PI) * 0.85);
       }

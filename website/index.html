@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#070a12">
   <title>LightLaunchpad · Windows 原生液态玻璃启动台</title>
-  <meta name="description" content="LightLaunchpad V1.14 · 4.03 MB 单文件 Windows 原生 C++ 液态玻璃启动台：Alt+D 聚焦栏与离线开发微工具、Alt+V 液态剪贴板与 F3 屏幕贴图、液态取色器、Ctrl+Alt+D 鼠标连点器、防休眠、窗口分屏、硬件亮度直控与纯本地多维热力图。">
-  <link rel="icon" type="image/svg+xml" href="assets/logo.svg?v=1.14.1">
-  <link rel="stylesheet" href="style.css?v=1.14.1">
-  <script defer src="hero-film.js?v=1.14.1"></script>
-  <script defer src="app.js?v=1.14.1"></script>
+  <meta name="description" content="LightLaunchpad V2.0 · 2.38 MB 单文件 Windows 原生 C++17 液态玻璃启动台（常驻仅 5.6 MiB）：跨浏览器与 QQ/邮箱本地 AES-256-GCM 加密密码库 (pw)、? 指令发现与 Ctrl+K 动作菜单、Direct2D 灵动胶囊 DynamicPill、Alt+V 液态剪贴板与 F3 贴图、取色器、连点器与纯本地键鼠热力图。">
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg?v=2.0.0">
+  <link rel="stylesheet" href="style.css?v=2.0.0">
+  <script defer src="hero-film.js?v=2.0.0"></script>
+  <script defer src="app.js?v=2.0.0"></script>
 </head>
 <body>
   <header class="topbar">
@@ -17,7 +17,7 @@
       <a class="brand" href="#hero">
         <img src="assets/logo.svg" alt="LightLaunchpad 徽标" width="28" height="28">
         <span>LightLaunchpad</span>
-        <span class="ver-pill">V1.14</span>
+        <span class="ver-pill">V2.0</span>
       </a>
       <nav class="nav" aria-label="主导航">
         <a href="#hero">英雄影片</a>
@@ -36,9 +36,9 @@
       <div class="container">
         <div class="hero-header">
           <div class="hero-copy">
-            <p class="eyebrow">WINDOWS NATIVE C++ · MACOS 26 LIQUID GLASS</p>
+            <p class="eyebrow">WINDOWS NATIVE C++17 · LIQUID GLASS 2.0 · 2.38 MB</p>
             <h1>轻若无物，<span class="accent-text">一触即达。</span></h1>
-            <p class="lead">单文件 4.03 MB 原生 C++ 效率中枢。按下 <kbd>Alt</kbd> + <kbd>D</kbd> 唤出液态玻璃聚焦窗，<kbd>Alt</kbd> + <kbd>V</kbd> 打开液态剪贴板与 <kbd>F3</kbd> 贴图，<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> 秒开原生连点器——还内置离线开发微工具、取色器、防休眠、分屏、硬件亮度与纯本地多维热力图。</p>
+            <p class="lead">2.0 全面原生重构：单文件仅 <strong>2.38 MB</strong>，静默托盘常驻仅 <strong>5.6 MiB</strong>。按下 <kbd>Alt</kbd> + <kbd>D</kbd> 唤出液态玻璃聚焦窗，输入 <code>?</code> 发现全部指令、<code>pw </code> 跨浏览器与 QQ/邮箱自动填充本地 AES-256-GCM 加密密码库、<kbd>Ctrl</kbd> + <kbd>K</kbd> 呼出动作菜单，顶部由抗锯齿 Direct2D <code>DynamicPill</code> 灵动胶囊统一承接状态与保存询问。</p>
           </div>
           <div class="hero-actions">
             <a class="btn btn-primary btn-lg" href="https://github.com/thomasthzh/LightLaunchpad/releases/latest" target="_blank" rel="noopener">
@@ -63,7 +63,7 @@
               <button type="button" class="film-chapter">04 · 液态取色</button>
               <button type="button" class="film-chapter">05 · 连点器套件</button>
               <button type="button" class="film-chapter">06 · 多维热力图</button>
-              <button type="button" class="film-chapter">07 · 4.03 MB</button>
+              <button type="button" class="film-chapter">07 · 2.38 MB</button>
             </div>
             <div class="film-controls">
               <span id="film-timecode" class="timecode">0.0s / 22.0s</span>
@@ -197,10 +197,16 @@
               <span>秒速直搜全盘文档、代码与素材</span>
             </div>
             <div class="sd-bar">
-              <span class="sd-pill">开箱即用</span>
-              <code>首次启动自动导入</code>
+              <span class="sd-pill sd-pill-accent">加密密码库</span>
+              <code>pw </code> 或 <code>pw +</code>
               <span class="sd-arrow">→</span>
-              <span>自动汇聚开始菜单与桌面常用应用</span>
+              <span>跨浏览器 &amp; QQ/邮箱 AES-256-GCM 本地自动填充</span>
+            </div>
+            <div class="sd-bar">
+              <span class="sd-pill">指令发现</span>
+              <code>?</code> 与 <code>Ctrl+K</code>
+              <span class="sd-arrow">→</span>
+              <span>零记忆发现全部前缀 · 次级分屏/置顶/进程管理</span>
             </div>
           </div>
         </article>
@@ -234,11 +240,11 @@
     <section id="download" class="section download-section">
       <div class="container">
         <div class="metrics-strip">
-          <div class="metric"><strong>4.03 MB</strong><span>单文件原生 EXE</span></div>
-          <div class="metric"><strong>10+ 工具</strong><span>贴图/取色/连点/分屏</span></div>
+          <div class="metric"><strong>2.38 MB</strong><span>单文件原生 EXE</span></div>
+          <div class="metric"><strong>5.6 MiB</strong><span>静默托盘常驻</span></div>
+          <div class="metric"><strong>AES-256</strong><span>跨浏览器本地密码库</span></div>
           <div class="metric"><strong>60 Hz</strong><span>DX11 / D2D 渲染</span></div>
-          <div class="metric"><strong>0 依赖</strong><span>免 .NET / WebView</span></div>
-          <div class="metric"><strong>100% 本地</strong><span>零云端遥测</span></div>
+          <div class="metric"><strong>100% 本地</strong><span>零依赖 · 零遥测</span></div>
         </div>
 
         <div class="download-box">
