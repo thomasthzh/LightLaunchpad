@@ -4219,11 +4219,9 @@ void RefreshAdaptiveEnvironment()
         || animationsEnabled != FALSE;
 
     DWORD value = 0;
-    next.transparencyEnabled = !ReadRegistryDword(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"EnableTransparency",
-        value) || value != 0;
+    // LightLaunchpad's signature DX11 Liquid Glass stays active unless Windows High Contrast
+    // accessibility mode is enabled (independent of the Windows taskbar EnableTransparency toggle).
+    next.transparencyEnabled = !next.highContrast;
     next.darkMode = ReadRegistryDword(
         HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -5382,7 +5380,7 @@ void SyncLiquidRendererSettingsFromConfig()
         static_cast<float>(std::clamp(g_settings.glassRefractionPx, 0, 45)),
         std::clamp(g_settings.glassRimPercent, 0, 120) / 100.0f });
     llp::material::SetLiquidSpotlightCaptions({
-        Text(L"Search applications", L"搜索应用"),
+        Text(L"Search apps, files · ? commands · pw vault", L"搜索应用、文件 · ? 发现指令 · pw 密码库"),
         Text(L"Type to search", L"输入应用名称开始搜索"),
         Text(L"No matching applications", L"没有找到匹配的应用") });
 }
@@ -7282,10 +7280,16 @@ void DrawSearchGlassSurface(ID2D1DCRenderTarget* target, const RECT& rect, bool 
             static_cast<float>(ScaleDip(SpotlightSearchCornerRadius)));
         ID2D1SolidColorBrush* fill = nullptr;
         ID2D1SolidColorBrush* stroke = nullptr;
-        target->CreateSolidColorBrush(D2DColor(WindowsColor(active ? g_adaptivePolicy.focus : g_adaptivePolicy.surface)), &fill);
-        target->CreateSolidColorBrush(D2DColor(WindowsColor(g_adaptivePolicy.boundary)), &stroke);
+        const COLORREF fillRgb = g_adaptivePolicy.highContrast
+            ? WindowsColor(active ? g_adaptivePolicy.focus : g_adaptivePolicy.surface)
+            : (g_adaptivePolicy.darkMode ? RGB(36, 44, 58) : RGB(236, 242, 250));
+        const COLORREF strokeRgb = g_adaptivePolicy.highContrast
+            ? WindowsColor(g_adaptivePolicy.boundary)
+            : (active ? RGB(96, 165, 250) : RGB(84, 102, 126));
+        target->CreateSolidColorBrush(D2DColor(fillRgb), &fill);
+        target->CreateSolidColorBrush(D2DColor(strokeRgb), &stroke);
         if (fill) target->FillRoundedRectangle(rounded, fill);
-        if (stroke) target->DrawRoundedRectangle(rounded, stroke, std::max(1.0f, static_cast<float>(ScaleDip(1))));
+        if (stroke) target->DrawRoundedRectangle(rounded, stroke, std::max(1.2f, static_cast<float>(ScaleDip(1))));
         SafeRelease(stroke);
         SafeRelease(fill);
         return;
@@ -7716,14 +7720,20 @@ void DrawSearchSurface(ID2D1DCRenderTarget* target, const RECT& client)
         if (selectionBrush) target->FillRectangle(D2DRect(selectionRect), selectionBrush);
         SafeRelease(selectionBrush);
     }
+    const std::wstring renderSearchText = displayText.empty()
+        ? Text(L"Search apps, files · ? commands · pw vault", L"搜索应用、文件 · 输入 ? 发现指令 · pw 密码库")
+        : displayText;
+    const COLORREF searchTextRgb = g_adaptivePolicy.highContrast
+        ? WindowsColor(g_searchInputActive ? g_adaptivePolicy.focusText : g_adaptivePolicy.text)
+        : (displayText.empty()
+            ? (g_adaptivePolicy.darkMode ? RGB(148, 166, 188) : RGB(106, 124, 144))
+            : (g_adaptivePolicy.darkMode ? RGB(242, 247, 255) : RGB(24, 38, 54)));
     DrawTextDirect(
         target,
         g_searchTextFormat,
-        displayText,
+        renderSearchText,
         drawRect,
-        g_adaptivePolicy.solidSurface
-            ? WindowsColor(g_searchInputActive ? g_adaptivePolicy.focusText : g_adaptivePolicy.text)
-            : (displayText.empty() ? RGB(110, 132, 150) : RGB(34, 54, 72)),
+        searchTextRgb,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -8397,11 +8407,12 @@ bool PaintContentDirect2D(HDC dc, const RECT& client)
                     pendingIcons.push_back({ item.icon, iconX, iconY, icon, DragIconAlphaForItem(item) });
                 }
                 const auto sceneMetrics = CurrentSceneMetrics(client);
+                const int spotLabelTop = visualTileRect.top + 8 + IconSizePx() + ScaleDip(8);
                 RECT labelRect = IsSpotlightMode()
                     ? RECT{
-                        visualTileRect.left,
-                        visualTileRect.bottom - std::max(36, sceneMetrics.tileFontPx * 2),
-                        visualTileRect.right,
+                        visualTileRect.left + ScaleDip(4),
+                        std::min<LONG>(spotLabelTop, visualTileRect.bottom - std::max(28, sceneMetrics.tileFontPx * 2)),
+                        visualTileRect.right - ScaleDip(4),
                         visualTileRect.bottom }
                     : RECT{
                         visualTileRect.left + ScaleDip(8),
@@ -8421,7 +8432,7 @@ bool PaintContentDirect2D(HDC dc, const RECT& client)
                     item.displayName,
                     labelRect,
                     labelColor,
-                    IsSpotlightMode() ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
                     DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
                     DWRITE_WORD_WRAPPING_WRAP);
                 if (!IsSpotlightMode() && g_searchHistory.Get(item.stableId).favorite)

@@ -673,7 +673,9 @@ private:
                 Check(dc->CreateBitmap(D2D1::SizeU(item.icon->width,item.icon->height),item.icon->premultipliedBgra.data(),item.icon->stride,&properties,bitmap.Put()));
                 const float x=float(item.bounds.left+std::max(0,(item.bounds.right-item.bounds.left-item.icon->width)/2)),y=float(item.bounds.top)+10.f*scale;
                 dc->DrawBitmap(bitmap.Get(),D2D1::RectF(x,y,x+item.icon->width,y+item.icon->height));
-                const float top=float(item.bounds.bottom-std::max(34,int(std::lround(scene.metrics.tileFontPx*2.4f))));
+                const float belowIcon=y+float(item.icon->height)+8.f*scale;
+                const float bottomAnchor=float(item.bounds.bottom-std::max(34,int(std::lround(scene.metrics.tileFontPx*2.4f))));
+                const float top=std::min(belowIcon,bottomAnchor);
                 const float titleBot=item.subtitle.empty()?float(item.bounds.bottom):(top+scene.metrics.tileFontPx+2.f*scale);
                 dc->DrawText(item.title.c_str(),UINT32(item.title.size()),title.Get(),D2D1::RectF(float(item.bounds.left)+4.f*scale,top,float(item.bounds.right)-4.f*scale,titleBot),text.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 if(!item.subtitle.empty())dc->DrawText(item.subtitle.c_str(),UINT32(item.subtitle.size()),subtitle.Get(),
