@@ -45,7 +45,7 @@ public sealed class IconSourceResolverTests
         TestAssert.SequenceEqual(new[] { shortcutPath }, sources);
     }
 
-    public static void ResolveIconSources_RejectsUncAndDeviceIconFilesAndFallsBackToUrlFile()
+    public static void ResolveIconSources_RejectsUncDeviceAdsAndReservedIconFilesAndFallsBackToUrlFile()
     {
         var tempDir = CreateTempDirectory();
         var unsafeIconPaths = new[]
@@ -53,7 +53,9 @@ public sealed class IconSourceResolverTests
             @"\\attacker.invalid\share\evil.ico",
             "//attacker.invalid/share/evil.ico",
             @"\\?\C:\Windows\System32\shell32.dll",
-            @"\\.\C:\Windows\System32\shell32.dll"
+            @"\\.\C:\Windows\System32\shell32.dll",
+            @"C:\Icons\app.ico:Zone.Identifier",
+            @"C:\Icons\NUL.ico"
         };
 
         for (var i = 0; i < unsafeIconPaths.Length; i++)
@@ -71,6 +73,27 @@ public sealed class IconSourceResolverTests
                 LaunchItemKind.Url);
 
             TestAssert.SequenceEqual(new[] { shortcutPath }, sources);
+        }
+    }
+
+    public static void ResolveIconSources_RejectsUnsafeSourcePathBeforeProbing()
+    {
+        var unsafeSourcePaths = new[]
+        {
+            @"\\attacker.invalid\share\evil.url",
+            @"\\?\C:\Launchpad\evil.url",
+            @"C:\Launchpad\evil.url:stream",
+            @"C:\Launchpad\CON.url"
+        };
+
+        foreach (var sourcePath in unsafeSourcePaths)
+        {
+            var sources = IconSourceResolver.ResolveIconSources(
+                sourcePath,
+                "https://example.com",
+                LaunchItemKind.Url);
+
+            TestAssert.SequenceEqual(Array.Empty<string>(), sources);
         }
     }
 

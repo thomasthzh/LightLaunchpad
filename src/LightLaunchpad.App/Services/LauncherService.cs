@@ -5,8 +5,34 @@ using LightLaunchpad.Core.Shortcuts;
 
 namespace LightLaunchpad.App.Services;
 
+public sealed class UnsupportedUrlSchemeException : InvalidOperationException
+{
+    public UnsupportedUrlSchemeException(string scheme, string canonicalUrl, string message)
+        : base(message)
+    {
+        Scheme = scheme;
+        CanonicalUrl = canonicalUrl;
+    }
+
+    public string Scheme { get; }
+
+    public string CanonicalUrl { get; }
+}
+
 public sealed class LauncherService
 {
+    private IReadOnlyCollection<string>? _additionalAllowedUrlSchemes;
+
+    public LauncherService(IReadOnlyCollection<string>? additionalAllowedUrlSchemes = null)
+    {
+        _additionalAllowedUrlSchemes = additionalAllowedUrlSchemes;
+    }
+
+    public void UpdateAllowedUrlSchemes(IReadOnlyCollection<string>? additionalAllowedUrlSchemes)
+    {
+        _additionalAllowedUrlSchemes = additionalAllowedUrlSchemes;
+    }
+
     public void Launch(LaunchItem item)
     {
         try
@@ -78,35 +104,89 @@ public sealed class LauncherService
         });
     }
 
-    public static string ResolveLaunchUrl(LaunchItem item)
+    public static string ResolveLaunchUrl(
+        LaunchItem item,
+        IReadOnlyCollection<string>? additionalAllowedSchemes = null)
     {
         if (!string.IsNullOrWhiteSpace(item.TargetPath))
         {
-            if (InternetShortcutFile.TryValidateUrl(item.TargetPath, out var validatedTarget))
-            {
-                return validatedTarget;
-            }
-
-            throw new InvalidOperationException(
-                "Blocked unsafe or unsupported URL target. Only http, https, and steam URLs are allowed.");
+            var targetResult = InternetShortcutFile.ValidateUrl(item.TargetPath, additionalAllowedSchemes);
+            return ThrowOrReturnValidatedUrl(targetResult);
         }
 
-        if (!string.IsNullOrWhiteSpace(item.SourcePath) && File.Exists(item.SourcePath))
+        if (!string.IsNullOrWhiteSpace(item.SourcePath))
         {
-            var info = InternetShortcutFile.Read(item.SourcePath);
-            if (InternetShortcutFile.TryValidateUrl(info.Url, out var validatedFromFile))
+            if (!InternetShortcutFile.TryValidateSourcePath(item.SourcePath, out var validatedSourcePath)
+                || !InternetShortcutFile.IsSafeLocalFileOrDirectory(validatedSourcePath))
             {
-                return validatedFromFile;
+                throw new InvalidOperationException(
+                    "Invalid shortcut: the .url shortcut path is not a safe local file path.");
+            }
+
+            if (File.Exists(validatedSourcePath))
+            {
+                var readResult = InternetShortcutFile.ReadWithDetails(validatedSourcePath, additionalAllowedSchemes);
+                return ThrowOrReturnValidatedUrl(readResult.UrlValidation);
             }
         }
 
         throw new InvalidOperationException(
-            "Blocked unsafe or unsupported URL shortcut. Only http, https, and steam URLs are allowed.");
+            "Invalid shortcut: the .url shortcut is missing or does not contain a URL.");
     }
 
-    private static void LaunchUrl(LaunchItem item)
+    private static string ThrowOrReturnValidatedUrl(UrlValidationResult result)
     {
-        var url = ResolveLaunchUrl(item);
+        if (result.IsValid)
+        {
+            return result.ValidatedUrl!;
+        }
+
+        if (result.Status == UrlValidationStatus.UnsupportedScheme
+            && !string.IsNullOrWhiteSpace(result.Scheme)
+            && !string.IsNullOrWhiteSpace(result.ValidatedUrl))
+        {
+            throw new UnsupportedUrlSchemeException(
+                result.Scheme,
+                result.ValidatedUrl,
+                $"Unsupported protocol '{result.Scheme}:'. Add '{result.Scheme}' to AllowedUrlSchemes in settings.json or confirm launching it explicitly.");
+        }
+
+        if (result.Status == UrlValidationStatus.Missing)
+        {
+            throw new InvalidOperationException(
+                "Invalid shortcut: the .url shortcut does not contain a URL.");
+        }
+
+        throw new InvalidOperationException(
+            $"Invalid or unsafe URL shortcut blocked. {result.Reason ?? "The URL failed security validation."}");
+    }
+
+    private void LaunchUrl(LaunchItem item)
+    {
+        string url;
+        try
+        {
+            url = ResolveLaunchUrl(item, _additionalAllowedUrlSchemes);
+        }
+        catch (UnsupportedUrlSchemeException ex)
+        {
+            var decision = System.Windows.MessageBox.Show(
+                $"The shortcut \"{item.DisplayName}\" uses an unlisted protocol \"{ex.Scheme}:\".\n\n" +
+                $"Target:\n{ex.CanonicalUrl}\n\n" +
+                "Do you want to launch this protocol anyway?\n" +
+                $"(To allow it without prompting, add \"{ex.Scheme}\" to AllowedUrlSchemes in settings.json.)",
+                "LightLaunchpad - Confirm Protocol",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+
+            if (decision != MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            url = ex.CanonicalUrl;
+        }
 
         Process.Start(new ProcessStartInfo
         {

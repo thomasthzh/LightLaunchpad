@@ -4,11 +4,16 @@ public sealed class ShortcutRepository
 {
     private readonly string _launchpadFolder;
     private readonly Func<string, string?>? _resolveShortcutTarget;
+    private readonly IReadOnlyCollection<string>? _allowedUrlSchemes;
 
-    public ShortcutRepository(string launchpadFolder, Func<string, string?>? resolveShortcutTarget = null)
+    public ShortcutRepository(
+        string launchpadFolder,
+        Func<string, string?>? resolveShortcutTarget = null,
+        IReadOnlyCollection<string>? allowedUrlSchemes = null)
     {
         _launchpadFolder = launchpadFolder;
         _resolveShortcutTarget = resolveShortcutTarget;
+        _allowedUrlSchemes = allowedUrlSchemes;
     }
 
     public IReadOnlyList<LaunchItem> LoadItems()
@@ -32,7 +37,7 @@ public sealed class ShortcutRepository
         string? targetPath = kind switch
         {
             LaunchItemKind.Shortcut => _resolveShortcutTarget?.Invoke(path),
-            LaunchItemKind.Url => InternetShortcutFile.Read(path).Url,
+            LaunchItemKind.Url => InternetShortcutFile.Read(path, _allowedUrlSchemes).Url,
             LaunchItemKind.Executable => path,
             _ => null
         };
