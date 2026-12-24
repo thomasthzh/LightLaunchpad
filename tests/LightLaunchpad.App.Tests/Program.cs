@@ -20,6 +20,27 @@ internal static class Program
                 nameof(IconSourceResolverTests.ResolveIconSources_FallsBackToUrlFileWhenIconFileIsMissing),
                 IconSourceResolverTests.ResolveIconSources_FallsBackToUrlFileWhenIconFileIsMissing),
             (
+                nameof(IconSourceResolverTests.ResolveIconSources_RejectsUncDeviceAdsAndReservedIconFilesAndFallsBackToUrlFile),
+                IconSourceResolverTests.ResolveIconSources_RejectsUncDeviceAdsAndReservedIconFilesAndFallsBackToUrlFile),
+            (
+                nameof(IconSourceResolverTests.ResolveIconSources_RejectsUnsafeSourcePathBeforeProbing),
+                IconSourceResolverTests.ResolveIconSources_RejectsUnsafeSourcePathBeforeProbing),
+            (
+                nameof(IconSourceResolverTests.ResolveIconSources_RejectsUncShortcutTargetAndFallsBackToShortcutFile),
+                IconSourceResolverTests.ResolveIconSources_RejectsUncShortcutTargetAndFallsBackToShortcutFile),
+            (
+                nameof(LauncherServiceTests.ResolveLaunchUrl_AllowsHttpHttpsAndSupportedGameLauncherTargets),
+                LauncherServiceTests.ResolveLaunchUrl_AllowsHttpHttpsAndSupportedGameLauncherTargets),
+            (
+                nameof(LauncherServiceTests.ResolveLaunchUrl_BlocksUnsafeTargetAndDoesNotFallbackToSourcePath),
+                LauncherServiceTests.ResolveLaunchUrl_BlocksUnsafeTargetAndDoesNotFallbackToSourcePath),
+            (
+                nameof(LauncherServiceTests.ResolveLaunchUrl_DistinguishesUnsupportedProtocolFromUnsafeShortcut),
+                LauncherServiceTests.ResolveLaunchUrl_DistinguishesUnsupportedProtocolFromUnsafeShortcut),
+            (
+                nameof(LauncherServiceTests.ResolveLaunchUrl_BlocksUrlFileWhenUrlWasRejectedAsUnsafeOrSourcePathIsUnsafe),
+                LauncherServiceTests.ResolveLaunchUrl_BlocksUrlFileWhenUrlWasRejectedAsUnsafeOrSourcePathIsUnsafe),
+            (
                 nameof(LaunchpadViewModelIconStabilityTests.LoadItems_PreservesLoadedIconForMatchingSourcePath),
                 LaunchpadViewModelIconStabilityTests.LoadItems_PreservesLoadedIconForMatchingSourcePath),
             (

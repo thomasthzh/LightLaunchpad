@@ -12,33 +12,43 @@ public static class IconSourceResolver
     {
         var sources = new List<string>();
 
+        if (!InternetShortcutFile.TryValidateSourcePath(sourcePath, out var validatedSourcePath)
+            || !InternetShortcutFile.IsSafeLocalFileOrDirectory(validatedSourcePath))
+        {
+            return sources;
+        }
+
         if (kind == LaunchItemKind.Url)
         {
-            var info = InternetShortcutFile.Read(sourcePath);
+            var info = InternetShortcutFile.Read(validatedSourcePath);
             AddIfUsablePath(sources, info.IconFile);
-            AddIfUsablePath(sources, sourcePath, requireExists: false);
+            AddIfUsablePath(sources, validatedSourcePath, requireExists: false);
             return sources;
         }
 
         if (kind == LaunchItemKind.Shortcut)
         {
             AddIfUsablePath(sources, targetPath);
-            AddIfUsablePath(sources, sourcePath, requireExists: false);
+            AddIfUsablePath(sources, validatedSourcePath, requireExists: false);
             return sources;
         }
 
-        AddIfUsablePath(sources, sourcePath, requireExists: false);
+        AddIfUsablePath(sources, validatedSourcePath, requireExists: false);
         return sources;
     }
 
     private static void AddIfUsablePath(ICollection<string> sources, string? path, bool requireExists = true)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        if (!InternetShortcutFile.TryValidateLocalPath(path, out var cleaned))
         {
             return;
         }
 
-        var cleaned = path.Trim().Trim('"');
+        if (!InternetShortcutFile.IsSafeLocalFileOrDirectory(cleaned))
+        {
+            return;
+        }
+
         if (requireExists && !File.Exists(cleaned) && !Directory.Exists(cleaned))
         {
             return;

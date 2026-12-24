@@ -120,4 +120,28 @@ public sealed class AppSettingsTests
         TestAssert.Equal(0d, settings.AppSpacing);
         TestAssert.Equal(3d, settings.WheelSensitivity);
     }
+
+    public static void SettingsService_NormalizesAndPersistsAllowedUrlSchemes()
+    {
+        var tempRoot = TestPaths.CreateTempDirectory();
+        var settingsPath = Path.Combine(tempRoot, "settings.json");
+        File.WriteAllText(
+            settingsPath,
+            """
+            {
+              "LaunchpadFolder": "D:\\Launchpad",
+              "Hotkey": "Alt+L",
+              "StartWithWindows": false,
+              "IconSize": "Medium",
+              "ViewMode": "InlineRegions",
+              "IconQuality": "High",
+              "AllowedUrlSchemes": " Discord:, spotify ; file, ms-msdt, https, DISCORD "
+            }
+            """);
+        var service = new SettingsService(settingsPath, @"C:\Users\me");
+
+        var settings = service.Load();
+
+        TestAssert.Equal("discord,spotify", settings.AllowedUrlSchemes);
+    }
 }

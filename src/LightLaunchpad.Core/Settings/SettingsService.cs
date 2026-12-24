@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LightLaunchpad.Core.Shortcuts;
 
 namespace LightLaunchpad.Core.Settings;
 
@@ -45,7 +46,8 @@ public sealed class SettingsService
             AppSettingLimits.NormalizeSpotlightWidth(loaded.SpotlightWidth),
             AppSettingLimits.NormalizeSpotlightHeight(loaded.SpotlightHeight),
             AppSettingLimits.NormalizeAppSpacing(loaded.AppSpacing),
-            AppSettingLimits.NormalizeWheelSensitivity(loaded.WheelSensitivity));
+            AppSettingLimits.NormalizeWheelSensitivity(loaded.WheelSensitivity),
+            InternetShortcutFile.NormalizeAllowedUrlSchemesSetting(loaded.AllowedUrlSchemes));
     }
 
     public void Save(AppSettings settings)

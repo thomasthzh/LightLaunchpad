@@ -12,7 +12,8 @@ public sealed record AppSettings(
     double SpotlightWidth = AppSettingLimits.DefaultSpotlightWidth,
     double SpotlightHeight = AppSettingLimits.DefaultSpotlightHeight,
     double AppSpacing = AppSettingLimits.DefaultAppSpacing,
-    double WheelSensitivity = AppSettingLimits.DefaultWheelSensitivity)
+    double WheelSensitivity = AppSettingLimits.DefaultWheelSensitivity,
+    string AllowedUrlSchemes = "")
 {
     public static AppSettings CreateDefault(string userProfilePath)
     {
@@ -28,6 +29,7 @@ public sealed record AppSettings(
             SpotlightWidth: AppSettingLimits.DefaultSpotlightWidth,
             SpotlightHeight: AppSettingLimits.DefaultSpotlightHeight,
             AppSpacing: AppSettingLimits.DefaultAppSpacing,
-            WheelSensitivity: AppSettingLimits.DefaultWheelSensitivity);
+            WheelSensitivity: AppSettingLimits.DefaultWheelSensitivity,
+            AllowedUrlSchemes: string.Empty);
     }
 }

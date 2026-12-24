@@ -92,9 +92,10 @@ public partial class App : System.Windows.Application
 
     private void BuildSharedServices()
     {
-        _repository = new ShortcutRepository(_settings.LaunchpadFolder, ShellShortcutService.ResolveTarget);
+        var allowedUrlSchemes = InternetShortcutFile.ParseAllowedUrlSchemes(_settings.AllowedUrlSchemes);
+        _repository = new ShortcutRepository(_settings.LaunchpadFolder, ShellShortcutService.ResolveTarget, allowedUrlSchemes);
         _iconCache = CreateIconCache(_settings);
-        _launcherService = new LauncherService();
+        _launcherService = new LauncherService(allowedUrlSchemes);
         _viewModel = new LaunchpadViewModel(_settings, _iconCache);
     }
 
@@ -342,7 +343,9 @@ public partial class App : System.Windows.Application
     {
         _settings = settings;
         _settingsService.Save(_settings);
-        _repository = new ShortcutRepository(_settings.LaunchpadFolder, ShellShortcutService.ResolveTarget);
+        var allowedUrlSchemes = InternetShortcutFile.ParseAllowedUrlSchemes(_settings.AllowedUrlSchemes);
+        _repository = new ShortcutRepository(_settings.LaunchpadFolder, ShellShortcutService.ResolveTarget, allowedUrlSchemes);
+        _launcherService?.UpdateAllowedUrlSchemes(allowedUrlSchemes);
         _iconCache = CreateIconCache(_settings);
         _layout = _layoutService.SetViewMode(
             _layout,
