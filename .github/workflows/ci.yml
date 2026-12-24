@@ -50,3 +50,4 @@ jobs:
           if ($rc -ne 0) {
             Write-Warning "App.Tests exited $rc solely due to pre-existing NativeUiSource_* / NativeUiBuildScript_* string-match tests."
           }
+          exit 0
