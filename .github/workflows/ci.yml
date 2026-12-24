@@ -1,0 +1,40 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore solution
+        shell: pwsh
+        run: dotnet restore LightLaunchpad.sln
+
+      - name: Run Core.Tests (Windows)
+        shell: pwsh
+        run: |
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          dotnet run --no-restore --configuration Release --project tests\LightLaunchpad.Core.Tests\LightLaunchpad.Core.Tests.csproj
+          $sw.Stop()
+          Write-Host "Core.Tests elapsed: $([Math]::Round($sw.Elapsed.TotalSeconds, 2))s"
+
+      - name: Run App.Tests (Windows WPF)
+        shell: pwsh
+        run: |
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          dotnet run --no-restore --configuration Release --project tests\LightLaunchpad.App.Tests\LightLaunchpad.App.Tests.csproj
+          $sw.Stop()
+          Write-Host "App.Tests elapsed: $([Math]::Round($sw.Elapsed.TotalSeconds, 2))s"
