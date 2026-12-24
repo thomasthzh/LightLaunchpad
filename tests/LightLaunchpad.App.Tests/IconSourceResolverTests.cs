@@ -45,6 +45,49 @@ public sealed class IconSourceResolverTests
         TestAssert.SequenceEqual(new[] { shortcutPath }, sources);
     }
 
+    public static void ResolveIconSources_RejectsUncAndDeviceIconFilesAndFallsBackToUrlFile()
+    {
+        var tempDir = CreateTempDirectory();
+        var unsafeIconPaths = new[]
+        {
+            @"\\attacker.invalid\share\evil.ico",
+            "//attacker.invalid/share/evil.ico",
+            @"\\?\C:\Windows\System32\shell32.dll",
+            @"\\.\C:\Windows\System32\shell32.dll"
+        };
+
+        for (var i = 0; i < unsafeIconPaths.Length; i++)
+        {
+            var shortcutPath = Path.Combine(tempDir, $"unsafe-icon-{i}.url");
+            File.WriteAllText(shortcutPath, $"""
+                [InternetShortcut]
+                URL=https://example.com
+                IconFile={unsafeIconPaths[i]}
+                """);
+
+            var sources = IconSourceResolver.ResolveIconSources(
+                shortcutPath,
+                "https://example.com",
+                LaunchItemKind.Url);
+
+            TestAssert.SequenceEqual(new[] { shortcutPath }, sources);
+        }
+    }
+
+    public static void ResolveIconSources_RejectsUncShortcutTargetAndFallsBackToShortcutFile()
+    {
+        var tempDir = CreateTempDirectory();
+        var shortcutPath = Path.Combine(tempDir, "RemoteApp.lnk");
+        File.WriteAllText(shortcutPath, "");
+
+        var sources = IconSourceResolver.ResolveIconSources(
+            shortcutPath,
+            @"\\attacker.invalid\share\app.exe",
+            LaunchItemKind.Shortcut);
+
+        TestAssert.SequenceEqual(new[] { shortcutPath }, sources);
+    }
+
     private static string CreateTempDirectory()
     {
         var path = Path.Combine(Path.GetTempPath(), "LightLaunchpad.App.Tests", Guid.NewGuid().ToString("N"));

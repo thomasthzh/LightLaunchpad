@@ -33,12 +33,11 @@ public static class IconSourceResolver
 
     private static void AddIfUsablePath(ICollection<string> sources, string? path, bool requireExists = true)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        if (!InternetShortcutFile.TryValidateLocalPath(path, out var cleaned))
         {
             return;
         }
 
-        var cleaned = path.Trim().Trim('"');
         if (requireExists && !File.Exists(cleaned) && !Directory.Exists(cleaned))
         {
             return;

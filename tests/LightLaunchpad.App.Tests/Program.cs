@@ -20,6 +20,21 @@ internal static class Program
                 nameof(IconSourceResolverTests.ResolveIconSources_FallsBackToUrlFileWhenIconFileIsMissing),
                 IconSourceResolverTests.ResolveIconSources_FallsBackToUrlFileWhenIconFileIsMissing),
             (
+                nameof(IconSourceResolverTests.ResolveIconSources_RejectsUncAndDeviceIconFilesAndFallsBackToUrlFile),
+                IconSourceResolverTests.ResolveIconSources_RejectsUncAndDeviceIconFilesAndFallsBackToUrlFile),
+            (
+                nameof(IconSourceResolverTests.ResolveIconSources_RejectsUncShortcutTargetAndFallsBackToShortcutFile),
+                IconSourceResolverTests.ResolveIconSources_RejectsUncShortcutTargetAndFallsBackToShortcutFile),
+            (
+                nameof(LauncherServiceTests.ResolveLaunchUrl_AllowsHttpHttpsAndSteamTargets),
+                LauncherServiceTests.ResolveLaunchUrl_AllowsHttpHttpsAndSteamTargets),
+            (
+                nameof(LauncherServiceTests.ResolveLaunchUrl_BlocksUnsafeTargetAndDoesNotFallbackToSourcePath),
+                LauncherServiceTests.ResolveLaunchUrl_BlocksUnsafeTargetAndDoesNotFallbackToSourcePath),
+            (
+                nameof(LauncherServiceTests.ResolveLaunchUrl_BlocksUrlFileWhenUrlWasRejectedAsUnsafe),
+                LauncherServiceTests.ResolveLaunchUrl_BlocksUrlFileWhenUrlWasRejectedAsUnsafe),
+            (
                 nameof(LaunchpadViewModelIconStabilityTests.LoadItems_PreservesLoadedIconForMatchingSourcePath),
                 LaunchpadViewModelIconStabilityTests.LoadItems_PreservesLoadedIconForMatchingSourcePath),
             (

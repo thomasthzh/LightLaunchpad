@@ -78,23 +78,39 @@ public sealed class LauncherService
         });
     }
 
+    public static string ResolveLaunchUrl(LaunchItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.TargetPath))
+        {
+            if (InternetShortcutFile.TryValidateUrl(item.TargetPath, out var validatedTarget))
+            {
+                return validatedTarget;
+            }
+
+            throw new InvalidOperationException(
+                "Blocked unsafe or unsupported URL target. Only http, https, and steam URLs are allowed.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.SourcePath) && File.Exists(item.SourcePath))
+        {
+            var info = InternetShortcutFile.Read(item.SourcePath);
+            if (InternetShortcutFile.TryValidateUrl(info.Url, out var validatedFromFile))
+            {
+                return validatedFromFile;
+            }
+        }
+
+        throw new InvalidOperationException(
+            "Blocked unsafe or unsupported URL shortcut. Only http, https, and steam URLs are allowed.");
+    }
+
     private static void LaunchUrl(LaunchItem item)
     {
-        var url = item.TargetPath;
-
-        if (!string.IsNullOrWhiteSpace(url))
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = url,
-                UseShellExecute = true
-            });
-            return;
-        }
+        var url = ResolveLaunchUrl(item);
 
         Process.Start(new ProcessStartInfo
         {
-            FileName = item.SourcePath,
+            FileName = url,
             UseShellExecute = true
         });
     }
