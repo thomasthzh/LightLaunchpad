@@ -32,7 +32,7 @@ public sealed class InternetShortcutFileTests
             ("http://example.com/app", "http://example.com/app", @"C:\Icons\app.ico", @"C:\Icons\app.ico"),
             ("https://example.com/docs?q=1", "https://example.com/docs?q=1", "\"D:\\Games\\docs.ico\"", @"D:\Games\docs.ico"),
             ("HTTPS://EXAMPLE.COM/UPPER", "https://example.com/UPPER", @"C:/Icons/upper.ico", @"C:\Icons\upper.ico"),
-            ("STEAM://rungameid/4027870", "steam://rungameid/4027870", @"E:\Steam\game.ico", @"E:\Steam\game.ico"),
+            ("STEAM://rungameid/4027870", "steam://rungameid/4027870", @"C:\Steam\game.ico", @"C:\Steam\game.ico"),
             ("steam://run/570", "steam://run/570", @"C:\Steam\dota.ico", @"C:\Steam\dota.ico"),
             ("steam://launch/730/dialog", "steam://launch/730/dialog", @"C:\Steam\cs.ico", @"C:\Steam\cs.ico"),
             ("steam://open/games", "steam://open/games", @"C:\Steam\steam.ico", @"C:\Steam\steam.ico"),
